@@ -417,6 +417,47 @@ def ensure_event_status(sh: Sheet, tabs: list, gids: dict) -> int:
     return len(reqs) // 2
 
 
+def missing_step_updates(tab, today: date) -> list[dict]:
+    """Страховка к скрипту истории: текущий «Следующий шаг», которого нет в истории касаний.
+    Правила те же, что у скрипта: шаг с той же датой уже есть — ничего; последнее касание
+    в будущем — это перенос встречи, правим его; иначе — новое касание в первую свободную тройку."""
+    out = []
+    slots = sorted(tab.touch_cols, key=lambda t: t[1])
+    if not slots or len(slots[0]) < 4:
+        return out
+    for c in tab.clients:
+        if not c.next_date:
+            continue
+        filled = sorted((t for t in c.touches if t.raw or t.fmt), key=lambda t: t.n)
+        last = filled[-1] if filled else None
+        if any(t.when == c.next_date for t in c.touches):
+            continue
+        if last and last.when and last.when > today:
+            slot = next((s for s in slots if s[0] == last.n), None)
+        else:
+            nxt = (last.n + 1) if last else slots[0][0]
+            slot = next((s for s in slots if s[0] == nxt), None)
+        if slot is None or slot[3] is None:
+            continue                  # колонки касаний закончились — бот добавит новые, допишем потом
+        stage = (c.stage or "").strip()
+        what = (c.next_what or "").strip()
+        fmt = what + ((" " if what else "") + f"({stage.lower()})" if stage else "")
+        rng = f"'{tab.name}'!{col_letter(slot[1])}{c.row}:{col_letter(slot[3])}{c.row}"
+        out.append({"range": rng, "values": [[f"{c.next_date:%d.%m.%Y}", fmt,
+                                              "" if c.minutes is None else c.minutes]]})
+    return out
+
+
+def backfill_history(sh: Sheet, tabs: list, today: date) -> int:
+    data = [d for t in tabs for d in missing_step_updates(t, today)]
+    if data:
+        r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate",
+                      json={"valueInputOption": "USER_ENTERED", "data": data}, timeout=60)
+        r.raise_for_status()
+        log.info("История касаний: дописано %d шагов, которых не было", len(data))
+    return len(data)
+
+
 def fix_touch_columns(sh: Sheet, tab, gid: int) -> None:
     """Один раз на вкладку: проверки и формат колонок истории расставляются заново."""
     if tab.touch_cols:

@@ -42,6 +42,7 @@ class Lead:
     next_what: str = ""
     contact: str = ""               # «Контакт (по желанию)»
     stage: str = ""                 # «Этап» следующего шага
+    minutes: float | None = None    # «Время, мин» следующего шага
     event: str = ""                 # «Мероприятие»: «дд.мм · Название» из справочника
     attended: bool = False          # «Был» на этом мероприятии
     registered: bool = False        # «В Советнике»

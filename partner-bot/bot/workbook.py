@@ -295,6 +295,7 @@ def _parse_rows(title: str, rows: list[tuple], sandbox: bool) -> PartnerTab:
                                     status=_clean(cell(row, c_status)),
                                     description=_clean(cell(row, c_desc)), touches=touches,
                                     contact=_clean(cell(row, c_contact)), stage=_clean(cell(row, c_stage)),
+                                    minutes=_num(cell(row, find("время"))),
                                     event=_clean(cell(row, c_event)), attended=_flag(cell(row, c_att)),
                                     registered=_flag(cell(row, c_reg)),
                                     next_date=to_date(cell(row, c_next_date)),

@@ -204,3 +204,43 @@ def test_event_row_status_not_red_and_not_a_client():
     reqs = json.dumps(event_status_requests(t, 9, ";"), ensure_ascii=False)
     assert '"Событие (не клиент)"' in reqs and 'REGEXMATCH(LOWER($I5);\\"событие\\")' in reqs
     assert '"index": 0' in reqs
+
+
+def test_backfill_missing_next_steps():
+    from bot.setup_sheet import missing_step_updates
+    head = list(CRM_HEADERS)
+    at = head.index("Что происходит") + 1
+    head[at:at] = ["Мероприятие", "Был", "В Советнике"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Оля"
+    for i, h in enumerate(head + ["", "Дата"]):
+        ws.cell(4, i + 1, h)
+    rows = [  # имя, шаг: дата, что, мин, этап, [(дата, формат, мин)...]
+        ("Новый Борис", date(2026, 12, 2), "созвон", 60, "Привлечение", []),
+        ("Алёна", date(2026, 11, 30), "провести созвон", 60, "Привлечение",
+         [(date(2026, 11, 19), "назначить (привлечение)", 10), (date(2026, 11, 23), "напомнить (привлечение)", 5)]),
+        ("Перенос", date(2026, 11, 30), "созвон", 30, "Прогрев", [(date(2026, 11, 27), "созвон (прогрев)", 30)]),
+        ("Уже есть", date(2026, 11, 23), "напомнить", 5, "Привлечение", [(date(2026, 11, 23), "напомнить (привлечение)", 5)]),
+        ("Без даты", None, "", None, "", []),
+    ]
+    for r, (name, d, what, mins, stage, hist) in enumerate(rows, start=5):
+        ws.cell(r, 2, name)
+        ws.cell(r, 5, d)
+        ws.cell(r, 6, what)
+        ws.cell(r, 7, mins)
+        ws.cell(r, 8, stage)
+        for k, (hd, hf, hm) in enumerate(hist):
+            c0 = at + 3 + 3 * k + 1
+            ws.cell(r, c0, hd)
+            ws.cell(r, c0 + 1, hf)
+            ws.cell(r, c0 + 2, hm)
+    buf = io.BytesIO()
+    wb.save(buf)
+    t = parse_partner_tabs(buf.getvalue())[0]
+    ups = {u["range"]: u["values"][0] for u in missing_step_updates(t, date(2026, 11, 26))}
+    assert ups == {
+        "'Оля'!N5:P5": ["02.12.2026", "созвон (привлечение)", 60],      # новый человек — первое касание
+        "'Оля'!T6:V6": ["30.11.2026", "провести созвон (привлечение)", 60],   # третье касание
+        "'Оля'!N7:P7": ["30.11.2026", "созвон (прогрев)", 30],          # перенос будущей встречи
+    }

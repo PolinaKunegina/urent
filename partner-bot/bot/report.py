@@ -15,7 +15,8 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, ensure_event_status, ensure_structure, expand_history, fix_touch_columns,
+from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_structure, expand_history,
+                          fix_touch_columns,
                           guide_is_current,
                           refresh_stage_criteria,
                           repair_month_block, rewrite_guide, upgrade_contact, write_summary)
@@ -126,6 +127,10 @@ def sync(cfg: Config, net: Network, session=None) -> list[str]:
                         log.exception("Не удалось обновить формулы факта на вкладке %s", t.name)
                 if t.history_full_soon():      # колонки касаний заканчиваются — добавляем новые
                     expand_history(sh, t, b.gids[t.name])
+            try:                                    # страховка к скрипту: шаги, не попавшие в историю
+                backfill_history(sh, [t for t in b.tabs if t.time_col is not None], net.today)
+            except Exception:
+                log.exception("Не удалось дописать пропущенные шаги в историю %s", b.sheet_id)
             if b.sheet_id not in _GUIDE_CHECKED:     # статус «Событие (не клиент)» на старых вкладках
                 try:
                     ensure_event_status(sh, b.tabs, b.gids)
