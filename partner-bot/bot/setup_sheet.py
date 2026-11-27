@@ -417,6 +417,37 @@ def ensure_event_status(sh: Sheet, tabs: list, gids: dict) -> int:
     return len(reqs) // 2
 
 
+FILTER_VIEW = "Без отказов"
+
+
+def filter_view_request(tab, gid: int) -> dict | None:
+    """Готовый режим фильтрации «Без отказов»: скрывает клиентов со статусом «Отказ…».
+    Обычный фильтр партнёр поставить не может — заголовки защищены; режим фильтрации
+    видит только тот, кто его включил, и чужой взгляд на вкладку не меняет."""
+    from .workbook import CLIENT_ROWS, HEADER_ROW
+    if tab.status_col is None:
+        return None
+    last = max(c for c in (tab.status_col, tab.desc_col) if c is not None)
+    return {"addFilterView": {"filter": {
+        "title": FILTER_VIEW,
+        "range": {"sheetId": gid, "startRowIndex": HEADER_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+                  "startColumnIndex": 0, "endColumnIndex": last + 1},
+        "filterSpecs": [{"columnIndex": tab.status_col, "filterCriteria": {"condition": {
+            "type": "TEXT_NOT_CONTAINS", "values": [{"userEnteredValue": "отказ"}]}}}]}}}
+
+
+def ensure_filter_views(sh: Sheet, tabs: list, gids: dict) -> int:
+    """На каждой вкладке партнёра есть режим фильтрации «Без отказов» (и у новых вкладок тоже)."""
+    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,filterViews.title)"}, timeout=30)
+    r.raise_for_status()
+    has = {x["properties"]["sheetId"] for x in r.json().get("sheets", [])
+           if any(v.get("title") == FILTER_VIEW for v in x.get("filterViews", []))}
+    reqs = [q for t in tabs if (gid := gids.get(t.name)) is not None and gid not in has
+            and (q := filter_view_request(t, gid))]
+    sh.batch(reqs)
+    return len(reqs)
+
+
 def missing_step_updates(tab, today: date) -> list[dict]:
     """Страховка к скрипту истории: текущий «Следующий шаг», которого нет в истории касаний.
     Правила те же, что у скрипта: шаг с той же датой уже есть — ничего; последнее касание

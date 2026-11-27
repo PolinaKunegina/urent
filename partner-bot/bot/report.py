@@ -15,7 +15,7 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_structure, expand_history,
+from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_filter_views, ensure_structure, expand_history,
                           fix_touch_columns,
                           guide_is_current,
                           refresh_stage_criteria,
@@ -131,6 +131,10 @@ def sync(cfg: Config, net: Network, session=None) -> list[str]:
                 backfill_history(sh, [t for t in b.tabs if t.time_col is not None], net.today)
             except Exception:
                 log.exception("Не удалось дописать пропущенные шаги в историю %s", b.sheet_id)
+            try:                                    # режим фильтрации «Без отказов» на каждой вкладке
+                ensure_filter_views(sh, b.tabs, b.gids)
+            except Exception:
+                log.exception("Не удалось добавить режим фильтрации в таблицу %s", b.sheet_id)
             if b.sheet_id not in _GUIDE_CHECKED:     # статус «Событие (не клиент)» на старых вкладках
                 try:
                     ensure_event_status(sh, b.tabs, b.gids)

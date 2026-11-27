@@ -244,3 +244,14 @@ def test_backfill_missing_next_steps():
         "'Оля'!T6:V6": ["30.11.2026", "провести созвон (привлечение)", 60],   # третье касание
         "'Оля'!N7:P7": ["30.11.2026", "созвон (прогрев)", 30],          # перенос будущей встречи
     }
+
+
+def test_filter_view_hides_refusals():
+    from bot.setup_sheet import FILTER_VIEW, filter_view_request
+    t = tab_with_events(clients=[{"name": "Котова Вера", "status": "Новый контакт"}])
+    f = filter_view_request(t, 9)["addFilterView"]["filter"]
+    assert f["title"] == FILTER_VIEW and f["range"]["startRowIndex"] == 3 and f["range"]["sheetId"] == 9
+    spec = f["filterSpecs"][0]
+    assert spec["columnIndex"] == t.status_col == 8
+    assert spec["filterCriteria"]["condition"]["values"][0]["userEnteredValue"] == "отказ"
+    assert f["range"]["endColumnIndex"] > t.status_col
