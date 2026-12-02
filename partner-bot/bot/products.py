@@ -189,12 +189,37 @@ def source_options(events: list, tabs: list, today: date, top: int = 15) -> list
     recent = sorted((e for e in events if today - timedelta(days=SOURCE_DAYS) <= e.day <= today + timedelta(days=1)),
                     key=lambda e: e.day, reverse=True)
     keys = [e.key for e in recent]
-    counts = Counter(c.source.strip() for t in tabs for c in t.clients if c.source and c.source.strip())
-    common = [s for s, n in counts.most_common() if n >= 2 and s not in keys and not re.match(r"^\d\d\.\d\d · ", s)]
+    counts, spelled = Counter(), {}
+    for t in tabs:                                   # «Личка в ТГ» и «личка в тг» — один вариант
+        for c in t.clients:
+            s = re.sub(r"\s+", " ", (c.source or "").strip())
+            if s:
+                counts[s.lower()] += 1
+                spelled.setdefault(s.lower(), Counter())[s] += 1
+    taken = {k.lower() for k in keys}
+    common = [spelled[k].most_common(1)[0][0] for k, n in counts.most_common()
+              if n >= 2 and k not in taken and not re.match(r"^\d\d\.\d\d · ", k)]
     return keys + common[:top]
 
 
 # ---------- прогон (каждые 5 минут, вместе с мероприятиями) ----------
+
+LIST_COLS = 8          # «_списки» создавались с шестью колонками (A–F), продуктам и источникам нужны G и H
+
+
+def list_columns_request(gid: int, have: int) -> list[dict]:
+    if have >= LIST_COLS:
+        return []
+    return [{"appendDimension": {"sheetId": gid, "dimension": "COLUMNS", "length": LIST_COLS - have}}]
+
+
+def ensure_list_columns(sh: Sheet) -> None:
+    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets.properties(sheetId,title,gridProperties.columnCount)"},
+                 timeout=30)
+    r.raise_for_status()
+    p = next((x["properties"] for x in r.json().get("sheets", []) if x["properties"]["title"] == LISTS_TAB), None)
+    if p:
+        sh.batch(list_columns_request(p["sheetId"], p.get("gridProperties", {}).get("columnCount", 0)))
 
 def run(session, store, books, today: date, events: list, money_id: str = "") -> list[str]:
     """Колонки покупок на вкладках, списки продуктов и источников, продукт сам, журнал покупок."""
@@ -211,6 +236,7 @@ def run(session, store, books, today: date, events: list, money_id: str = "") ->
     sh = Sheet(session, main.sheet_id)
     names = [p.name for p in products if p.visible] or [""]
     sources = source_options(events, [t for b in books for t in b.tabs], today) or [""]
+    ensure_list_columns(sh)
     sh.clear(f"'{LISTS_TAB}'!{LIST_PRODUCTS}1:{LIST_SOURCES}300")
     sh.put(f"'{LISTS_TAB}'!{LIST_PRODUCTS}1", [["Продукты (сами)", "Откуда пришёл (сами)"]]
            + [[names[i] if i < len(names) else "", sources[i] if i < len(sources) else ""]

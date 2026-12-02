@@ -96,3 +96,9 @@ def test_source_options_recent_events_then_common():
              {"name": "В", "source": "редкое"}])
     assert source_options(evs, [t], TODAY) == ["01.12 · Продуктовая встреча", "26.11 · Бизнес-встреча",
                                                "нетворкинг"]
+
+
+def test_lists_sheet_gets_room_for_products():
+    from bot.products import list_columns_request
+    assert list_columns_request(5, 6) == [{"appendDimension": {"sheetId": 5, "dimension": "COLUMNS", "length": 2}}]
+    assert list_columns_request(5, 8) == []
