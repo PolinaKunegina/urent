@@ -1,0 +1,346 @@
+"""Закрытая таблица «Деньги»: сделки, касса, лиды, посещения и дашборд для Кира.
+
+Листы с данными пишет бот (каждый прогон целиком), дашборд — формулы поверх них: Кир меняет даты
+и партнёра, цифры пересчитываются сразу. Доступ к таблице — только у руководителей и бота.
+
+Откуда что:
+  • «Сделки» — покупки из воронки партнёров (статус / «Продукт»), цена — из «Продуктов»,
+    сумма — из кассы, если оплата нашлась; иначе по справочнику (помечено).
+  • «Касса» — фактические поступления: оргвзносы из «Трекера комьюнити» (номер покупки и сумма
+    из админки), позже — все оплаты админки напрямую.
+  • «Лиды» — клиенты партнёров по дате первого касания и «Откуда пришёл».
+  • «Посещения» — партнёры на встречах по трекеру; команда может поправить галочку.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+
+from .modes import REPORTING
+
+MONEY_TABS = ["Дашборд", "Сделки", "Касса", "Лиды", "Посещения", "Посещаемость", "По месяцам",
+              "Партнёры", "Продукты", "_расчёт"]
+DEALS_HEAD = ["Дата", "Партнёр", "Режим", "Клиент", "Продукт", "Ступень", "Цена по справочнику, ₽",
+              "Пришло, ₽", "Откуда сумма", "Сверка", "Дальше купил", "№ покупки", "Вкладка партнёра"]
+CASH_HEAD = ["Дата оплаты", "Плательщик", "Почта", "Товар", "Сумма, ₽", "Деньгами, ₽", "Баллами, ₽",
+             "Статус", "№ покупки", "Партнёр", "Источник", "Сверка", "Продукт"]
+MATCHED = "✓ есть у партнёра"     # оплата нашлась в воронке: в итогах считается один раз, через сделку
+LEADS_HEAD = ["Дата первого касания", "Партнёр", "Режим", "Клиент", "Откуда пришёл", "С мероприятия",
+              "Статус сейчас"]
+VISITS_HEAD = ["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"]
+PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram"]
+PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
+                 "Показывать партнёрам", "Ступень", "Комментарий"]
+MONTH_HEAD = ["Партнёр", "Режим", "Ключевой", "Месяц", "Продаж, шт", "Сумма, ₽", "Лидов",
+              "Лидов с мероприятий", "Посещений встреч"]
+STAGES = ["вход", "пакет", "оргвзнос", "подписка"]
+
+# Продукт по статусу, пока у партнёров нет колонки «Продукт» (и для старых строк)
+STATUS_PRODUCT = [(r"(?<!\d)95(?!\d)", "Пакет ментора"), (r"(?<!\d)240(?!\d)", "Пакет 240"),
+                  (r"маленький продукт|купил продукт", "")]
+
+
+@dataclass
+class Deal:
+    day: date
+    partner: str
+    client: str
+    product: str
+    price: float | None = None
+    paid: float | None = None
+    paid_from: str = ""
+    check: str = ""
+    later: str = ""
+    purchase_no: str = ""
+    stage: str = ""
+
+
+@dataclass
+class Cash:
+    day: date
+    payer: str
+    email: str = ""
+    item: str = ""
+    amount: float | None = None
+    cash: float | None = None
+    points: float | None = None
+    status: str = "оплачена"
+    number: str = ""
+    partner: str = ""
+    source: str = ""
+    check: str = ""
+    product: str = ""          # товар без подробностей: «Оргвзнос», «Пакет ментора» — для свода по продуктам
+
+
+@dataclass
+class Visit:
+    day: date
+    title: str
+    kind: str
+    partner: str
+    came: bool = True
+    fmt: str = ""
+    source: str = "трекер"
+
+
+@dataclass
+class Products:
+    rows: list = field(default_factory=list)   # [Product] из bot.products
+
+    def by_name(self, name: str):
+        n = (name or "").strip().lower()
+        return next((p for p in self.rows if p.name.strip().lower() == n), None)
+
+
+def _num(x) -> float | None:
+    s = re.sub(r"[^\d,.\-]", "", str(x or "")).replace(",", ".")
+    try:
+        return float(s) if s else None
+    except ValueError:
+        return None
+
+
+def _day(raw: str, today: date) -> date | None:
+    """«26.11», «26.11 16:36», «5.11», «26.11.2026» → дата (год — ближайший прошлый)."""
+    m = re.match(r"\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?", str(raw or ""))
+    if not m:
+        return None
+    y = int(m[3]) + (2000 if m[3] and len(m[3]) == 2 else 0) if m[3] else today.year
+    try:
+        d = date(y, int(m[2]), int(m[1]))
+    except ValueError:
+        return None
+    if not m[3] and d > today + timedelta(days=60):
+        d = d.replace(year=d.year - 1)
+    return d
+
+
+def meeting_kind(title: str, day: date, events: list | None = None) -> str:
+    """Тип встречи: из справочника мероприятий по дате, иначе по названию и дню недели."""
+    for e in events or []:
+        if e.day == day and e.kind:
+            return e.kind
+    t = (title or "").lower()
+    if re.search(r"метапрофесс|бизнес", t):
+        return "Бизнес-встреча"
+    if re.search(r"продукт|встреча партн|личный проект", t):
+        return "Продуктовая встреча"
+    return {1: "Продуктовая встреча", 3: "Бизнес-встреча"}.get(day.weekday(), "Другое")
+
+
+def _short_title(title: str) -> str:
+    """«Метапрофессия. Как создать…, 26.11, Citrus Hall, зал …» → до первой запятой."""
+    return re.split(r",\s*(?:\d|лофт|зал|citrus|casa|земляной|народная)", title or "", flags=re.I)[0].strip()
+
+
+# ---------- трекер: посещения и касса ----------
+
+def parse_tracker_money(rows: list[list], directory, today: date, events: list | None = None
+                        ) -> tuple[list[Visit], list[Cash]]:
+    """Лист «Мероприятие оплаты»: A дата, B мероприятие, C участник, D статус, E комментарий,
+    F списано через админку, G № покупки, H оплачено (дата время), I баллами, J формат."""
+    visits, cash = [], []
+    seen = set()
+    for r in rows[1:]:
+        get = lambda i: str(r[i]).strip() if i < len(r) and r[i] is not None else ""
+        day = _day(get(0), today)
+        who = get(2)
+        if not day or not who:
+            continue
+        title = _short_title(get(1))
+        base = re.sub(r"\s*\(.*\)\s*$", "", who)
+        inner = re.search(r"\(([^)]*)\)", who)
+        guest = re.search(r"гост", who, re.I)
+        partner, known = directory.resolve(base)
+        if not known and inner and not guest:
+            partner, known = directory.resolve(inner[1])
+        fmt = get(9).lower()
+        if known and not guest and not fmt.startswith("не был"):
+            key = (day, partner)
+            if key not in seen:
+                seen.add(key)
+                visits.append(Visit(day, title, meeting_kind(get(1), day, events), partner, True, fmt or ""))
+        amount, number = _num(get(5)), get(6)
+        if amount and number:
+            paid_at = _day(get(7), today) or day
+            cash.append(Cash(paid_at, who, "", f"Оргвзнос · {day:%d.%m} · {title}", amount,
+                             (amount or 0) - (_num(get(8)) or 0), _num(get(8)) or 0, "оплачена", number,
+                             partner if known and not guest else "", "трекер (админка)", product="Оргвзнос"))
+    return visits, cash
+
+
+# ---------- воронка: сделки и лиды ----------
+
+def _product_for(lead, products: Products) -> str:
+    if getattr(lead, "product", ""):
+        return lead.product
+    st = (lead.status or "").lower()
+    for p in products.rows:                                  # «Подставлять сам при статусе»
+        if p.status and p.status.strip().lower() == st:
+            return p.name
+    for rx, name in STATUS_PRODUCT:
+        if re.search(rx, st):
+            return name or "Маленький продукт (уточнить)"
+    return ""
+
+
+def funnel_deals(tabs: list, modes: dict, products: Products, today: date,
+                 purchases: list[tuple] | None = None) -> list[Deal]:
+    """Покупки из воронки. Дата — когда бот впервые увидел продукт у клиента (журнал покупок),
+    иначе последнее прошедшее касание (примерно)."""
+    seen = {(t, c, p): d for _, t, c, p, d in (purchases or [])}
+    deals = []
+    for t in tabs:
+        for c in t.clients:
+            if not re.search(r"купил|оплатил", c.status or "", re.I) and not getattr(c, "product", ""):
+                continue
+            prod = _product_for(c, products)
+            if not prod:
+                continue
+            d = seen.get((t.name, c.name, prod))
+            if d:
+                day, how = date.fromisoformat(d), ""
+            else:
+                past = [x.when for x in c.touches if x.when and x.when <= today]
+                day, how = (max(past) if past else today), "дата примерно (по касанию)"
+            p = products.by_name(prod)
+            deals.append(Deal(day, t.name, c.name, prod, p.price if p else None, None, how,
+                              stage=(p.stage if p and getattr(p, "stage", "") else _guess_stage(prod))))
+    return deals
+
+
+def _guess_stage(product: str) -> str:
+    p = (product or "").lower()
+    if re.search(r"пакет|95|240|ментор", p):
+        return "пакет"
+    if "оргвзнос" in p:
+        return "оргвзнос"
+    if "подписк" in p or "продлен" in p:
+        return "подписка"
+    return "вход"
+
+
+def mark_later(deals: list[Deal]) -> None:
+    """У покупок «вход» отмечаем, если тот же клиент потом купил пакет: конверсия вход → пакет."""
+    by_client: dict[tuple, list[Deal]] = {}
+    for d in deals:
+        by_client.setdefault((d.partner, d.client.strip().lower()), []).append(d)
+    for ds in by_client.values():
+        for d in ds:
+            if d.stage != "вход":
+                continue
+            nxt = [x for x in ds if x.stage == "пакет" and x.day >= d.day]
+            if nxt:
+                x = min(nxt, key=lambda x: x.day)
+                d.later = f"{x.product} · {x.day:%d.%m}"
+
+
+def reconcile(deals: list[Deal], cash: list[Cash]) -> None:
+    """Сделка ↔ оплата по имени клиента и продукту: сумма — из кассы; несовпадения подписываем."""
+    free = cash
+    used = set()
+    for d in deals:
+        name = d.client.strip().lower()
+        hit = next((i for i, c in enumerate(free) if i not in used and name and name in c.payer.lower()
+                    and d.product.lower().split()[0] in c.item.lower()), None)
+        if hit is not None:
+            used.add(hit)
+            c = free[hit]
+            d.paid, d.paid_from, d.purchase_no, d.check = c.amount, "касса", c.number, "✓"
+            c.check = MATCHED
+        else:
+            d.paid = d.price
+            d.paid_from = d.paid_from or "по справочнику"
+            d.check = "⚠ у партнёра продажа, оплаты в кассе нет" if d.stage == "пакет" else ""
+    for i, c in enumerate(cash):
+        if i not in used and not c.check and not c.item.startswith("Оргвзнос"):
+            c.check = "⚠ деньги пришли, у партнёра пусто"
+
+
+def funnel_leads(tabs: list, modes: dict, events: list | None, today: date) -> list[list]:
+    keys = {e.key for e in events or []}
+    out = []
+    for t in tabs:
+        for c in t.clients:
+            if re.search(r"событие", c.status or "", re.I):
+                continue
+            dates = [x.when for x in c.touches if x.when and x.when <= today]
+            if not dates:
+                continue
+            src = (c.source or "").strip()
+            ev = src if src in keys else ""
+            out.append([min(dates), t.name, modes.get(t.name, ""), c.name, src, ev, c.status or ""])
+    return sorted(out, key=lambda r: r[0], reverse=True)
+
+
+# ---------- значения листов ----------
+
+def _d(x: date | None):
+    return x if x else ""
+
+
+def deals_values(deals: list[Deal], modes: dict, links: dict) -> list[list]:
+    rows = [DEALS_HEAD]
+    for d in sorted(deals, key=lambda d: d.day, reverse=True):
+        rows.append([d.day, d.partner, modes.get(d.partner, ""), d.client, d.product, d.stage,
+                     d.price if d.price is not None else "", d.paid if d.paid is not None else "",
+                     d.paid_from, d.check, d.later, d.purchase_no, links.get(d.partner, "")])
+    return rows
+
+
+def cash_values(cash: list[Cash]) -> list[list]:
+    rows = [CASH_HEAD]
+    for c in sorted(cash, key=lambda c: c.day, reverse=True):
+        rows.append([c.day, c.payer, c.email, c.item, c.amount, c.cash, c.points, c.status, c.number,
+                     c.partner, c.source, c.check, c.product or c.item])
+    return rows
+
+
+def visits_values(visits: list[Visit]) -> list[list]:
+    rows = [VISITS_HEAD]
+    for v in sorted(visits, key=lambda v: (v.day, v.partner), reverse=True):
+        rows.append([v.day, v.title, v.kind, v.partner, v.came, v.fmt, v.source])
+    return rows
+
+
+def attendance_grid(visits: list[Visit], partners: list[str], last: int = 10) -> list[list]:
+    """Партнёры × последние встречи: ✓ — был. Нули — повод поговорить."""
+    meets = sorted({(v.day, v.kind) for v in visits}, reverse=True)[:last]
+    meets.reverse()
+    came = {(v.day, v.partner) for v in visits if v.came}
+    head = ["Партнёр", *[f"{d:%d.%m} · {'бизнес' if 'бизнес' in k.lower() else 'продукт' if 'продукт' in k.lower() else k.lower()}"
+                         for d, k in meets], "Всего"]
+    rows = [head]
+    for p in partners:
+        marks = ["✓" if (d, p) in came else "" for d, _ in meets]
+        rows.append([p, *marks, sum(1 for m in marks if m)])
+    return rows
+
+
+def month_values(deals: list[Deal], leads: list[list], visits: list[Visit], partners: list[tuple]) -> list[list]:
+    """partners: [(имя, режим, ключевой)]. Строка на партнёра и месяц, где что-то было."""
+    rows = [MONTH_HEAD]
+    months = sorted({d.day.strftime("%Y-%m") for d in deals} | {l[0].strftime("%Y-%m") for l in leads}
+                    | {v.day.strftime("%Y-%m") for v in visits}, reverse=True)
+    for m in months:
+        for name, mode, key in partners:
+            ds = [d for d in deals if d.partner == name and d.day.strftime("%Y-%m") == m]
+            ls = [l for l in leads if l[1] == name and l[0].strftime("%Y-%m") == m]
+            vs = [v for v in visits if v.partner == name and v.came and v.day.strftime("%Y-%m") == m]
+            rows.append([name, mode, key, m, len(ds), sum(d.paid or 0 for d in ds), len(ls),
+                         sum(1 for l in ls if l[5]), len(vs)])
+    return rows
+
+
+def reporting(partners: list) -> list:
+    return [p for p in partners if p.mode in REPORTING]
+
+
+def money_rows(deals: list[Deal], cash: list[Cash]) -> list[list]:
+    """Все деньги одним списком для свода по продуктам: сделки + касса, которой нет в сделках.
+    [дата, партнёр, продукт, сумма]. Оплата, найденная и там и там, идёт один раз — через сделку."""
+    rows = [["Дата", "Партнёр", "Продукт", "Пришло, ₽"]]
+    rows += [[d.day, d.partner, d.product, d.paid or 0] for d in deals]
+    rows += [[c.day, c.partner, c.product or c.item, c.amount or 0] for c in cash if c.check != MATCHED]
+    return rows

@@ -1,0 +1,58 @@
+"""Таблица «Деньги»: трекер → посещения и касса, сделки, конверсия, сверка. Имена вымышленные."""
+from datetime import date
+
+from bot.money import (MATCHED, Cash, Deal, attendance_grid, mark_later, meeting_kind, money_rows,
+                       parse_tracker_money, reconcile)
+from bot.partners import Directory, Partner
+
+TODAY = date(2026, 12, 2)
+DIR = Directory([Partner("Петрова Анна", aliases=["Аня Пе"]), Partner("Котов Олег")])
+ROWS = [
+    ["Дата", "Мероприятие", "Участник", "Статус", "Комментарий", "Списано", "№", "Оплачено", "Баллами", "Формат"],
+    ["26.11", "Метапрофессия. Доход, 26.11, Citrus Hall", "Петрова Анна", "✅", "", "1 500", "847", "26.11 16:36", "0", "офлайн"],
+    ["26.11", "Метапрофессия. Доход, 26.11, Citrus Hall", "Гость Анны Петровой", "✅", "", "1 500", "", "", "0"],
+    ["24.11", "Встреча партнёров", "Аня Пе (Петрова Анна)", "", "", "0", "", "", "0", "онлайн"],
+    ["24.11", "Встреча партнёров", "Котов Олег", "", "", "0", "", "", "0", "не был"],
+    ["24.11", "Встреча партнёров", "Лисина Ада", "✅", "", "1 500", "850", "24.11 10:00", "500", "офлайн"],
+]
+
+
+def test_tracker_gives_partner_visits_and_cash():
+    visits, cash = parse_tracker_money(ROWS, DIR, TODAY)
+    assert [(v.day, v.partner, v.kind) for v in visits] == [
+        (date(2026, 11, 26), "Петрова Анна", "Бизнес-встреча"),
+        (date(2026, 11, 24), "Петрова Анна", "Продуктовая встреча")]
+    assert [(c.number, c.amount, c.cash, c.points, c.partner, c.product) for c in cash] == [
+        ("847", 1500, 1500, 0, "Петрова Анна", "Оргвзнос"), ("850", 1500, 1000, 500, "", "Оргвзнос")]
+    assert cash[0].item == "Оргвзнос · 26.11 · Метапрофессия. Доход"
+
+
+def test_meeting_kind_by_title_then_weekday():
+    assert meeting_kind("Бизнес-вечер", date(2026, 11, 24)) == "Бизнес-встреча"
+    assert meeting_kind("Встреча", date(2026, 11, 24)) == "Продуктовая встреча"     # вторник
+    assert meeting_kind("Встреча", date(2026, 11, 26)) == "Бизнес-встреча"          # четверг
+
+
+def test_conversion_and_reconcile():
+    deals = [Deal(date(2026, 11, 10), "Петрова Анна", "Котова Вера", "Книга", 5000, stage="вход"),
+             Deal(date(2026, 11, 20), "Петрова Анна", "Котова Вера", "Пакет ментора", 95000, stage="пакет"),
+             Deal(date(2026, 11, 21), "Петрова Анна", "Орлов Пётр", "Пакет ментора", 95000, stage="пакет")]
+    mark_later(deals)
+    assert deals[0].later == "Пакет ментора · 20.11" and deals[1].later == ""
+    cash = [Cash(date(2026, 11, 20), "Котова Вера", item="Пакет ментора", amount=93000, number="900"),
+            Cash(date(2026, 11, 22), "Новикова Яна", item="Пакет ментора", amount=95000, number="901")]
+    reconcile(deals, cash)
+    assert (deals[1].paid, deals[1].paid_from, deals[1].check) == (93000, "касса", "✓")   # скидка видна
+    assert deals[2].check.startswith("⚠ у партнёра продажа") and deals[2].paid == 95000
+    assert cash[0].check == MATCHED and cash[1].check.startswith("⚠ деньги пришли")
+    rows = money_rows(deals, cash)
+    assert sum(r[3] for r in rows[1:]) == 5000 + 93000 + 95000 + 95000    # оплата 900 — один раз
+
+
+def test_attendance_grid_marks_and_totals():
+    from bot.money import Visit
+    vs = [Visit(date(2026, 11, 24), "Встреча", "Продуктовая встреча", "Петрова Анна"),
+          Visit(date(2026, 11, 26), "Вечер", "Бизнес-встреча", "Петрова Анна")]
+    g = attendance_grid(vs, ["Петрова Анна", "Котов Олег"])
+    assert g[0] == ["Партнёр", "24.11 · продукт", "26.11 · бизнес", "Всего"]
+    assert g[1] == ["Петрова Анна", "✓", "✓", 2] and g[2] == ["Котов Олег", "", "", 0]

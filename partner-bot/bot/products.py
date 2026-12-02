@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 PRODUCT_COLS = ["Продукт", "Покупки (пишет бот)"]
 PRODUCTS_TAB = "Продукты"
 PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
-                 "Показывать партнёрам", "Комментарий"]
+                 "Показывать партнёрам", "Ступень", "Комментарий"]
 PURCHASE_RE = r"купил|оплатил"               # статусы, при которых нужен продукт
 LIST_PRODUCTS, LIST_SOURCES = "G", "H"       # колонки на скрытом листе «_списки»
 SOURCE_DAYS = 30                             # мероприятия за последние 30 дней — в «Откуда пришёл»
@@ -40,6 +40,7 @@ class Product:
     base: float | None = None
     status: str = ""          # «Оплатил 95» — при таком статусе продукт подставляется сам
     visible: bool = True
+    stage: str = ""           # ступень: вход / пакет / оргвзнос / подписка (для конверсии)
 
 
 def _money(x) -> float | None:
@@ -62,7 +63,7 @@ def parse_products(values: list[list]) -> list[Product]:
             continue
         vis = get(4).lower()
         out.append(Product(get(0), _money(get(1)), _money(get(2)), get(3),
-                           visible=vis not in ("false", "нет", "0", "ложь")))
+                           visible=vis not in ("false", "нет", "0", "ложь"), stage=get(5).lower()))
     return out
 
 
@@ -230,7 +231,7 @@ def run(session, store, books, today: date, events: list, money_id: str = "") ->
     products = []
     if money_id:
         try:
-            products = parse_products(Sheet(session, money_id).get_values(f"'{PRODUCTS_TAB}'!A1:F200"))
+            products = parse_products(Sheet(session, money_id).get_values(f"'{PRODUCTS_TAB}'!A1:G200"))
         except Exception as exc:
             warnings.append(f"Справочник продуктов не прочитан ({exc.__class__.__name__}): дайте боту доступ к таблице «Деньги»")
     sh = Sheet(session, main.sheet_id)
