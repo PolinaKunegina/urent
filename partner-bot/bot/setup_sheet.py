@@ -403,6 +403,46 @@ def event_status_requests(tab, gid: int, sep: str) -> list[dict]:
     ]
 
 
+def pause_status_requests(tab, gid: int, sep: str) -> list[dict]:
+    """«Лид на паузе» на существующей вкладке: новый список статусов и серое правило поверх
+    красного — пока дата следующего шага (когда вернуться) не прошла."""
+    from .workbook import CLIENT_ROWS, FIRST_ROW, HEADER_ROW, PAUSE_RE, STATUSES, fx
+    if tab.status_col is None or tab.next_date_col is None:
+        return []
+    st, nd = col_letter(tab.status_col), col_letter(tab.next_date_col)
+
+    def rng(c):
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+                "startColumnIndex": c, "endColumnIndex": c + 1}
+    return [
+        {"setDataValidation": {"range": rng(tab.status_col), "rule": {
+            "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": s} for s in STATUSES]},
+            "showCustomUi": True, "strict": False}}},
+        {"addConditionalFormatRule": {"index": 0, "rule": {
+            "ranges": [rng(1), rng(tab.next_date_col)],
+            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": fx(
+                f'=AND(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{PAUSE_RE}"),${nd}{FIRST_ROW}>=TODAY())', sep)}]},
+                "format": {"backgroundColor": {"red": 0.93, "green": 0.93, "blue": 0.93},
+                           "textFormat": {"bold": False, "foregroundColor": {"red": 0.4, "green": 0.4, "blue": 0.4}}}}}}},
+    ]
+
+
+def ensure_pause_status(sh: Sheet, tabs: list, gids: dict) -> int:
+    """Один раз на вкладку: статус «Лид на паузе», если его правила ещё нет."""
+    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,conditionalFormats.booleanRule.condition)"},
+                 timeout=30)
+    r.raise_for_status()
+    has = {x["properties"]["sheetId"] for x in r.json().get("sheets", [])
+           if "пауз" in str(x.get("conditionalFormats", "")).lower()}
+    reqs = []
+    for t in tabs:
+        gid = gids.get(t.name)
+        if gid is not None and gid not in has:
+            reqs += pause_status_requests(t, gid, sh.sep())
+    sh.batch(reqs)
+    return len(reqs) // 2
+
+
 def ensure_event_status(sh: Sheet, tabs: list, gids: dict) -> int:
     """Один раз на вкладку: добавляет статус «Событие (не клиент)», если его правила ещё нет."""
     r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,conditionalFormats.booleanRule.condition)"},

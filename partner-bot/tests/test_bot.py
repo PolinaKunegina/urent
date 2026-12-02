@@ -167,7 +167,7 @@ def test_layout_and_formulas():
     assert "HYPERLINK" not in json.dumps(grid, ensure_ascii=False)
     assert grid[4][PLAN_COL0] == "2026-11-03" and grid[62][PLAN_COL0] == "2026-12-31"
     reqs = json.dumps(partner_tab_format_requests(42, service_email="bot@x"), ensure_ascii=False)
-    assert 'OR($E5=\\"\\";$E5<TODAY();$E5>TODAY()+7)' in reqs and "LOWER($I5)" in reqs
+    assert 'OR($E5=\\"\\";$E5<TODAY();AND($E5>TODAY()+7;NOT(REGEXMATCH(LOWER($I5);\\"пауз\\"))))' in reqs
     assert "=$AA5=TODAY()+1" in reqs and "DATE_IS_VALID" in reqs and "=$AA5>TODAY()" in reqs
     assert 'AND($G5<>\\"\\";$H5=\\"\\")' in reqs and '"Прогрев"' in reqs
     assert '"note": "Не обязательно.' in reqs
@@ -513,3 +513,30 @@ def test_partner_email_and_access():
     _grant(Session(), sh, "Крюкова Елена", ["elena@gmail.com"])
     assert sh.puts[0][0] == "'Партнёры'!E1" and sh.puts[1][0] == "'Партнёры'!E3"
     assert _grant(Session(), sh, "Крюкова Елена", []) == ""
+
+
+def test_paused_lead_not_red_while_return_date_ahead():
+    from datetime import date, timedelta
+    from bot.network import compute_partner
+    from bot.sheets import Lead
+    from bot.workbook import PAUSE_STATUS, PartnerTab
+    today = date(2026, 12, 2)
+    tab = PartnerTab("Петрова Анна", clients=[
+        Lead(5, "", "Котова Вера", status=PAUSE_STATUS, next_date=today + timedelta(days=90)),
+        Lead(6, "", "Орлов Пётр", status=PAUSE_STATUS),                                   # без даты — красный
+        Lead(7, "", "Лисина Ада", status=PAUSE_STATUS, next_date=today - timedelta(days=1)),  # дата прошла
+        Lead(8, "", "Жуков Илья", status="Новый контакт", next_date=today + timedelta(days=90)),
+    ])
+    ps = compute_partner(tab, today)
+    assert [l.name for l in ps.no_touch] == ["Орлов Пётр", "Лисина Ада", "Жуков Илья"]
+    assert len(ps.active) == 4
+
+
+def test_pause_rule_for_existing_tabs():
+    import json
+    from bot.setup_sheet import pause_status_requests
+    from bot.workbook import PartnerTab
+    t = PartnerTab("Петрова Анна", status_col=8, next_date_col=4)
+    reqs = json.dumps(pause_status_requests(t, 3, ";"), ensure_ascii=False)
+    assert '"Лид на паузе"' in reqs and 'REGEXMATCH(LOWER($I5);\\"пауз\\");$E5>=TODAY()' in reqs
+    assert '"index": 0' in reqs

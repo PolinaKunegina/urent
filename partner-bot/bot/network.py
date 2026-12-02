@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from .workbook import CLOSED_RE, EXCLUDED_RE, PROCESS_NAMES, PROCESSES, RESULT_CATS, PartnerTab
+from .workbook import CLOSED_RE, EXCLUDED_RE, PAUSE_RE, PROCESS_NAMES, PROCESSES, RESULT_CATS, PartnerTab
 from .sheets import Lead
 
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
@@ -85,8 +85,9 @@ def compute_partner(tab: PartnerTab, today: date) -> PartnerStats:
             continue
         ps.active.append(l)
         nt = _next_touch(l, today)
-        if nt is None or nt < today or nt > today + timedelta(days=HORIZON):
-            ps.no_touch.append(l)
+        paused = bool(l.status and re.search(PAUSE_RE, l.status, re.I))
+        if nt is None or nt < today or (nt > today + timedelta(days=HORIZON) and not paused):
+            ps.no_touch.append(l)                       # на паузе с датой возврата впереди — не красный
         if nt == today:
             ps.touch_today.append(l)
         elif nt == today + timedelta(days=1):

@@ -76,8 +76,10 @@ STATUSES = [
     "Новый контакт", "Был на встрече", "Приглашён на следующую встречу",
     "Назначена диагностика", "Прошёл диагностику",
     "Купил маленький продукт (не оргвзнос)", "Оплатил 95", "Оплатил 240",
-    "Коллаборация / эксперт", "Событие (не клиент)", "Отказ",
+    "Коллаборация / эксперт", "Лид на паузе", "Событие (не клиент)", "Отказ",
 ]
+PAUSE_STATUS = "Лид на паузе"   # не красный, пока дата «вернуться» (следующий шаг) впереди
+PAUSE_RE = r"пауз"
 EVENT_STATUS = "Событие (не клиент)"   # строка-событие: нетворкинг, своё мероприятие — время есть, клиента нет
 # старые статусы → новые (для перевода уже заполненных строк)
 STATUS_MIGRATION = {
@@ -572,7 +574,8 @@ def partner_tab_format_requests(sheet_id: int, sep: str = ";", service_email: st
     h0, f0 = HEADER_ROW - 1, FIRST_ROW - 1
     nd, st, pl = col_letter(COL_NEXT_DATE), col_letter(COL_STATUS), col_letter(PLAN_COL0)
     no_step = fx(f'=AND($B{FIRST_ROW}<>"",NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{EXCLUDED_RE}|{CLOSED_RE}")),'
-                 f'OR(${nd}{FIRST_ROW}="",${nd}{FIRST_ROW}<TODAY(),${nd}{FIRST_ROW}>TODAY()+7))', sep)
+                 f'OR(${nd}{FIRST_ROW}="",${nd}{FIRST_ROW}<TODAY(),'
+                 f'AND(${nd}{FIRST_ROW}>TODAY()+7,NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{PAUSE_RE}")))))', sep)
     reqs = [
         {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {
             "frozenRowCount": HEADER_ROW, "frozenColumnCount": 2}},

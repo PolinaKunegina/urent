@@ -223,7 +223,7 @@ def event_columns_requests(gid: int, at: int) -> list[dict]:
 
 def _rank(status: str) -> int | None:
     st = (status or "").strip().lower()
-    if not st or st.startswith("отказ"):
+    if not st or st.startswith("отказ") or "пауз" in st:    # пауза — не шаг вперёд по воронке
         return None
     return RANK.get(st)
 
