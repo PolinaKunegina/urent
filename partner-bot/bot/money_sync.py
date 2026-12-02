@@ -25,8 +25,8 @@ def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1")
         sh.put(f"'{tab}'!{start}", rows)
 
 
-def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, skip_tabs: set | None = None
-        ) -> list[str]:
+def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, skip_tabs: set | None = None,
+        plan_id: str = "") -> list[str]:
     warnings = []
     main = next((b for b in net.books if not b.sandbox), None)
     if main is None or not money_id:
@@ -73,9 +73,17 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     _write(sh, "Посещения", visits_values(visits), 7)
     grid = attendance_grid(visits, [p.name for p in rep])
     _write(sh, "Посещаемость", grid, max(len(grid[0]), 12), start="A3")
-    partners_old = sh.get_values("'Партнёры'!A1:F200")
-    _write(sh, "Партнёры", keep_partner_marks(partners_old, active, modes, links), 6)
-    marks = {r[0]: r[2] for r in keep_partner_marks(partners_old, active, modes, links)[1:]}
+    plan_names = []
+    if plan_id:
+        try:
+            from .modes import parse_plan_names
+            plan_names = parse_plan_names(Sheet(session, plan_id).get_values("A1:Z300"))
+        except Exception as exc:
+            warnings.append(f"Таблица планирования не прочитана для «Денег» ({exc.__class__.__name__})")
+    partners_old = sh.get_values("'Партнёры'!A1:G400")
+    prow = keep_partner_marks(partners_old, d.partners, modes, links, plan_names, cash)
+    _write(sh, "Партнёры", prow, 7)
+    marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
                                                                for p in rep]), 9)
     sep = sh.sep()

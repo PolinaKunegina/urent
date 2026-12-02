@@ -29,7 +29,7 @@ MATCHED = "✓ есть у партнёра"     # оплата нашлась �
 LEADS_HEAD = ["Дата первого касания", "Партнёр", "Режим", "Клиент", "Откуда пришёл", "С мероприятия",
               "Статус сейчас"]
 VISITS_HEAD = ["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"]
-PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram"]
+PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram", "Где ведётся"]
 PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
                  "Показывать партнёрам", "Ступень", "Комментарий"]
 MONTH_HEAD = ["Партнёр", "Режим", "Ключевой", "Месяц", "Продаж, шт", "Сумма, ₽", "Лидов",
@@ -373,16 +373,45 @@ def calc_values(rep: list, sep: str) -> list[list]:
     return rows
 
 
-def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict) -> list[list]:
-    """Лист «Партнёры»: режим и ссылку пишет бот, «Ключевой» и «Линия от Кира» — люди, их сохраняем."""
-    marks = {str(r[0]).strip(): (r[2] if len(r) > 2 else False, r[3] if len(r) > 3 else "")
-             for r in old[1:] if r and str(r[0]).strip()}
-    rows = [PARTNERS_HEAD]
-    for p in partners:
-        key, line = marks.get(p.name, (False, ""))
+def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict,
+                       plan_names: list[str] | None = None, cash: list | None = None) -> list[list]:
+    """Лист «Партнёры» в «Деньгах» — все партнёры до одного: с вкладкой, архивные, только из таблицы
+    планирования, рефереры из оплат и добавленные руками. «Ключевой» и «Линию от Кира» ведут люди."""
+    from .partners import _key
+    marks = {str(r[0]).strip(): r for r in old[1:] if r and str(r[0]).strip()}
+
+    def mark(name):
+        r = marks.get(name, [])
+        key = r[2] if len(r) > 2 else False
         key = key is True or str(key).upper() in ("TRUE", "ИСТИНА", "1", "✓")
-        rows.append([p.name, modes.get(p.name, ""), key, line, links.get(p.name, ""),
-                     "@" + p.telegram.lstrip("@") if p.telegram else ""])
+        return key, (r[3] if len(r) > 3 else "")
+
+    rows, seen = [PARTNERS_HEAD], set()
+
+    def add(name, mode, link, tg, where):
+        k = _key(name)
+        if not name or k in seen:
+            return
+        seen.add(k)
+        key, line = mark(name)
+        rows.append([name, mode, key, line, link, tg, where])
+
+    for p in partners:
+        where = "архив" if p.archived else ("вкладка" if links.get(p.name) else "нет вкладки")
+        add(p.name, modes.get(p.name, p.mode), links.get(p.name, "") if not p.archived else "",
+            "@" + p.telegram.lstrip("@") if p.telegram else "", where)
+    known = {_key(v) for p in partners for v in [p.name, *p.aliases]}
+    for n in plan_names or []:
+        base = re.sub(r"\s*\(.*\)\s*$", "", n).strip()
+        if _key(base) not in known:
+            add(base, "", "", "", "только в таблице планирования")
+    for c in cash or []:
+        if c.partner and _key(c.partner) not in known:
+            add(c.partner, "", "", "", "из оплат админки")
+    for name, r in marks.items():                              # добавленные руками — не теряем
+        if _key(name) not in seen:
+            add(name, r[1] if len(r) > 1 else "", r[4] if len(r) > 4 else "", r[5] if len(r) > 5 else "",
+                r[6] if len(r) > 6 and r[6] else "добавлен вручную")
     return rows
 
 

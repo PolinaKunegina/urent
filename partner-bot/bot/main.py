@@ -666,7 +666,8 @@ async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             session = google_session(cfg.service_account_file)
             for w in await asyncio.to_thread(run, session, store, net, money,
-                                             _setting(ctx, "tracker_sheet") or "", admin, skip):
+                                             _setting(ctx, "tracker_sheet") or "", admin, skip,
+                                             _setting(ctx, "plan_sheet") or ""):
                 log.warning(w)
         except Exception:
             log.exception("«Деньги»: не удалось обновить")

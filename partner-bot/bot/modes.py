@@ -64,6 +64,23 @@ def parse_plan(values: list[list]) -> dict[str, str]:
     return out
 
 
+def parse_plan_names(values: list[list]) -> list[str]:
+    """Имена из колонки «Партнёр» таблицы планирования (как там написаны)."""
+    head_i = next((i for i, r in enumerate(values[:5])
+                   if any(str(c).strip().lower().startswith("партн") for c in r)), None)
+    if head_i is None:
+        return []
+    c = next(i for i, h in enumerate(values[head_i]) if str(h).strip().lower().startswith("партн"))
+    out = []
+    for r in values[head_i + 1:]:
+        if any(str(x).strip().lower().startswith("следующ") for x in r):
+            break                                   # ниже — «Следующие шаги», это уже не партнёры
+        n = str(r[c]).strip() if c < len(r) else ""
+        if n and not re.match(r"^\d+$", n):
+            out.append(n)
+    return out
+
+
 def plan_mode(partner, plan: dict[str, str]) -> str | None:
     """Режим партнёра по таблице планирования; None — в таблице его нет."""
     for v in [partner.name, *partner.aliases]:

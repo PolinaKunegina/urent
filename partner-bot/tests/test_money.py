@@ -82,3 +82,20 @@ def test_manual_visit_edits_survive():
     out = keep_manual_visits(old, bot_rows, TODAY)
     assert [(v.partner, v.came, v.source) for v in out] == [("Петрова Анна", False, "трекер"),
                                                            ("Котов Олег", True, "вручную")]
+
+
+def test_partner_list_has_everyone():
+    from bot.modes import parse_plan_names
+    from bot.money import keep_partner_marks
+    ps = [Partner("Петрова Анна", mode="Профессиональный 5×5"), Partner("Котов Олег", mode="Архив")]
+    plan = parse_plan_names([["№", "Партнёр", "Режим"], ["1", "Анна Петрова", "проф"], ["2", "Лисина Ада (Ада)", ""],
+                             ["Следующие шаги"], ["1", "Декомпозиция вклада"]])
+    assert plan == ["Анна Петрова", "Лисина Ада (Ада)"]
+    old = [["Партнёр", "Режим", "Ключевой", "Линия от Кира"], ["Петрова Анна", "", True, "3"], ["Орлов Пётр", "", "", ""]]
+    cash = [Cash(date(2026, 12, 1), "X", partner="Жуков Илья")]
+    rows = keep_partner_marks(old, ps, {"Петрова Анна": "Профессиональный 5×5", "Котов Олег": "Архив"},
+                              {"Петрова Анна": "link"}, plan, cash)
+    got = {r[0]: (r[2], r[3], r[6]) for r in rows[1:]}
+    assert got == {"Петрова Анна": (True, "3", "вкладка"), "Котов Олег": (False, "", "архив"),
+                   "Лисина Ада": (False, "", "только в таблице планирования"),
+                   "Жуков Илья": (False, "", "из оплат админки"), "Орлов Пётр": (False, "", "добавлен вручную")}
