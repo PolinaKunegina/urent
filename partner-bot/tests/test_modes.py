@@ -44,3 +44,27 @@ def test_archive_hides_and_returns_tabs():
 def test_tab_title_shows_reporting_mode_only():
     assert tab_title("Петрова Анна", PROF) == "Клиенты — Петрова Анна · режим: Профессиональный 5×5"
     assert tab_title("Лисина Вера", NO_MODE) == "Клиенты — Лисина Вера"
+
+
+def test_toc_lists_only_active_partners():
+    from bot.partners import Directory
+    from bot.setup_sheet import write_toc
+
+    class FakeSheet:
+        def __init__(self):
+            self.rows = []
+
+        def put(self, rng, values, raw=False):
+            self.rows = values
+
+        def clear(self, rng):
+            pass
+
+        def batch(self, reqs):
+            return {}
+
+    sh = FakeSheet()
+    d = Directory([Partner("Петрова Анна", mode=PROF), Partner("Котов Олег", mode=ARCHIVE)])
+    write_toc(sh, d, {"Оглавление": 0, "Петрова Анна": 1, ARCHIVE_PREFIX + "Котов Олег": 2})
+    names = [r[0] for r in sh.rows[6:]]
+    assert names == ["Петрова Анна"]

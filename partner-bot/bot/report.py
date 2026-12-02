@@ -117,13 +117,16 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
     for b in net.books:
         try:
             sh = Sheet(session, b.sheet_id)
+            toc_stale = False
             if not b.sandbox:
                 try:                                # режимы из планирования, архив, подписи вкладок
                     for line in sync_modes(sh, b.directory, plan_values, sh.tabs()):
                         log.info("Режимы: %s", line)
+                        toc_stale = toc_stale or line.startswith("архив")   # оглавление — без архивных
                 except Exception:
                     log.exception("Не удалось обновить режимы партнёров")
-            created = ensure_structure(session, b.sheet_id, b.directory, net.today, sandbox=b.sandbox)
+            created = ensure_structure(session, b.sheet_id, b.directory, net.today, sandbox=b.sandbox,
+                                       force_toc=toc_stale or b.sheet_id not in _GUIDE_CHECKED)
             upgraded = 0
             moved: set[str] = set()                 # вкладки, где колонки сдвинулись в этом прогоне
             for t in b.tabs:
