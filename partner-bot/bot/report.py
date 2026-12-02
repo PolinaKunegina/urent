@@ -19,7 +19,7 @@ from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_f
                           fix_touch_columns,
                           guide_is_current,
                           refresh_stage_criteria,
-                          repair_month_block, rewrite_guide, upgrade_contact, write_summary)
+                          repair_month_block, rewrite_guide, sync_modes, upgrade_contact, write_summary)
 from .sheets import fetch_xlsx, google_session, parse_partners
 from .workbook import parse_partner_tabs
 
@@ -55,6 +55,15 @@ class Network:
             if partner in b.gids:
                 return sheet_url(b.sheet_id, b.gids[partner])
         return ""
+
+    @property
+    def reporting(self) -> list[PartnerStats]:
+        """Партнёры для отчётов руководителям: режимы «Профессиональный» и «Бизнес-хобби».
+        Пока режимов нет ни у кого — все. Песочница — всегда (там новички без режима)."""
+        from .modes import reporting_names
+        main = next((b for b in self.books if not b.sandbox), None)
+        names = reporting_names(main.directory.partners) if main else None
+        return [s for s in self.stats if names is None or s.sandbox or s.name in names]
 
     def main_url(self) -> str:
         main = next((b for b in self.books if not b.sandbox), None)
@@ -93,22 +102,37 @@ _CRITERIA_DONE: set[tuple[str, str]] = set()   # (таблица, вкладка
 _GUIDE_CHECKED: set[str] = set()                # таблицы, где «Инструкцию» уже сверили с кодом
 
 
-def sync(cfg: Config, net: Network, session=None) -> list[str]:
+def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) -> list[str]:
     """Создаёт вкладки новым партнёрам и обновляет «Сводку». Возвращает предупреждения."""
     warnings = []
     session = session or google_session(cfg.service_account_file)
     stamp = datetime.now(cfg.tz).strftime("%d.%m.%Y %H:%M")
+    plan_values = None
+    if plan_id:
+        try:
+            plan_values = Sheet(session, plan_id).get_values("A1:Z300")
+        except Exception as exc:
+            log.exception("Не удалось прочитать таблицу планирования")
+            warnings.append(f"Таблица планирования не читается ({exc.__class__.__name__}): дайте боту доступ «Читатель»")
     for b in net.books:
         try:
-            created = ensure_structure(session, b.sheet_id, b.directory, net.today, sandbox=b.sandbox)
             sh = Sheet(session, b.sheet_id)
+            if not b.sandbox:
+                try:                                # режимы из планирования, архив, подписи вкладок
+                    for line in sync_modes(sh, b.directory, plan_values, sh.tabs()):
+                        log.info("Режимы: %s", line)
+                except Exception:
+                    log.exception("Не удалось обновить режимы партнёров")
+            created = ensure_structure(session, b.sheet_id, b.directory, net.today, sandbox=b.sandbox)
             upgraded = 0
+            moved: set[str] = set()                 # вкладки, где колонки сдвинулись в этом прогоне
             for t in b.tabs:
                 if t.name not in b.gids:
                     continue
                 try:
                     if upgrade_contact(sh, t, b.gids[t.name]):   # «Контакт (по желанию)» после имени
                         upgraded += 1
+                        moved.add(t.name)
                         continue
                 except Exception as exc:
                     log.exception("Не удалось добавить колонку контакта на вкладку %s", t.name)
@@ -128,7 +152,8 @@ def sync(cfg: Config, net: Network, session=None) -> list[str]:
                 if t.history_full_soon():      # колонки касаний заканчиваются — добавляем новые
                     expand_history(sh, t, b.gids[t.name])
             try:                                    # страховка к скрипту: шаги, не попавшие в историю
-                backfill_history(sh, [t for t in b.tabs if t.time_col is not None], net.today)
+                backfill_history(sh, [t for t in b.tabs if t.time_col is not None and t.name not in moved],
+                                 net.today)
             except Exception:
                 log.exception("Не удалось дописать пропущенные шаги в историю %s", b.sheet_id)
             try:                                    # режим фильтрации «Без отказов» на каждой вкладке
@@ -145,7 +170,7 @@ def sync(cfg: Config, net: Network, session=None) -> list[str]:
             _GUIDE_CHECKED.add(b.sheet_id)
             if created:
                 log.info("Новые вкладки: %s", created)
-            mine = [s for s in net.stats if s.sandbox == b.sandbox]
+            mine = [s for s in net.reporting if s.sandbox == b.sandbox]
             write_summary(session, b.sheet_id, summary_rows(mine), stamp)
         except Exception as exc:
             log.exception("Не удалось обновить таблицу %s", b.sheet_id)
@@ -162,14 +187,14 @@ def weekly_snapshot(cfg: Config, net: Network, session=None) -> None:
     start, end = net.today - timedelta(days=7), net.today - timedelta(days=1)
     stamp = datetime.now(cfg.tz).strftime("%d.%m.%Y %H:%M")
     for b in net.books:
-        mine = [s for s in net.stats if s.sandbox == b.sandbox]
+        mine = [s for s in net.reporting if s.sandbox == b.sandbox]
         write_summary(session, b.sheet_id, summary_rows(mine), stamp, tab="Итоги недели",
                       title=f"Итоги недели {start:%d.%m}–{end:%d.%m} (снимок, часы за 7 дней)")
 
 
 def morning_text(net: Network) -> str:
     from .onboarding import SANDBOX_DAYS, due_for_promotion
-    text = render_morning(net.stats, net.today, net.main_url(), net.errors)
+    text = render_morning(net.reporting, net.today, net.main_url(), net.errors)
     due = [x for b in net.books if b.sandbox for x in due_for_promotion(b.directory, net.today)]
     if due:
         text += (f"\n\n🌱 <b>{SANDBOX_DAYS} дней в песочнице — пора переводить в основную таблицу</b>\n"
@@ -178,7 +203,7 @@ def morning_text(net: Network) -> str:
 
 
 def weekly_text(net: Network) -> str:
-    return render_weekly(net.stats, net.today)
+    return render_weekly(net.reporting, net.today)
 
 
 def _strip_html(text: str) -> str:

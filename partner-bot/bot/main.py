@@ -61,6 +61,8 @@ HELP = (
     "/addpartner Фамилия Имя @ник почта — добавить новичка в песочницу и выдать доступ\n"
     "/promote Фамилия Имя — перевести из песочницы в основную таблицу (доступ — по той же почте)\n"
     "/access Фамилия Имя почта — выдать доступ уже добавленному партнёру\n"
+    "/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд\n"
+    "/setplan ссылка — таблица планирования: режимы партнёров (в отчёты — профессиональный и бизнес-хобби)\n"
     "/myid — id чата и пользователя"
 )
 
@@ -515,6 +517,37 @@ async def cmd_settracker(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         "partners-pulse-bot@partners-pulse.iam.gserviceaccount.com")
 
 
+async def cmd_setplan(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/setplan ссылка — таблица планирования партнёров: из неё бот берёт режимы."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    sid = _drive_id_from(" ".join(ctx.args or []))
+    if not sid:
+        await update.effective_message.reply_text("Так: /setplan ссылка на таблицу «Партнёры: роль, режим, цели…»")
+        return
+    _store(ctx).set_setting("plan_sheet", sid)
+    await update.effective_message.reply_text(
+        "✅ Таблица планирования подключена. Дайте боту доступ «Читатель»: "
+        "partners-pulse-bot@partners-pulse.iam.gserviceaccount.com. В течение часа режимы появятся "
+        "на листе «Партнёры» и в заголовках вкладок, а в отчёты пойдут только режимы "
+        "«Профессиональный» и «Бизнес-хобби». «Архив» в колонке «Режим» прячет вкладку.")
+
+
+async def cmd_setmoney(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    sid = _drive_id_from(" ".join(ctx.args or []))
+    if not sid:
+        await update.effective_message.reply_text("Так: /setmoney ссылка на таблицу «Деньги»")
+        return
+    _store(ctx).set_setting("money_sheet", sid)
+    await update.effective_message.reply_text(
+        "✅ Таблица «Деньги» подключена. Дайте боту доступ «Редактор»: "
+        "partners-pulse-bot@partners-pulse.iam.gserviceaccount.com. Через 5 минут продукты из листа "
+        "«Продукты» появятся в списке у партнёров.")
+
+
 async def cmd_setsovetnik(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_manager(ctx, update):
         return await _deny(update)
@@ -528,10 +561,19 @@ async def cmd_setsovetnik(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         "partners-pulse-bot@partners-pulse.iam.gserviceaccount.com — бот берёт самый свежий файл.")
 
 
+_SHEET_LOCK = asyncio.Lock()   # задачи, которые пишут во вкладки по номерам колонок, — по очереди:
+                               # иначе одна вставит колонки, а другая запишет по старым номерам
+
+
 async def job_events(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Каждые 5 минут, если включено: мероприятия и лист «События»."""
+    """Каждые 5 минут, если включено: мероприятия, покупки и лист «События»."""
     if not _events_on(ctx):
         return
+    async with _SHEET_LOCK:
+        await _job_events(ctx)
+
+
+async def _job_events(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     from .events_sync import run
     from .sheets import google_session
     cfg, store = _cfg(ctx), _store(ctx)
@@ -540,7 +582,8 @@ async def job_events(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         session = google_session(cfg.service_account_file)
         for w in await asyncio.to_thread(run, session, store, net.books, cfg.tz, net.today,
                                          store.get_setting("tracker_sheet") or "",
-                                         store.get_setting("sovetnik_folder") or ""):
+                                         store.get_setting("sovetnik_folder") or "",
+                                         store.get_setting("money_sheet") or ""):
             log.warning(w)
     except Exception:
         log.exception("Мероприятия: не удалось обновить")
@@ -683,6 +726,11 @@ def _track_results(cfg: Config, store: Store, net) -> None:
 
 async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Каждые 5 минут: смена статусов → результаты месяца в блоке «Мой месяц»."""
+    async with _SHEET_LOCK:
+        await _job_results(ctx)
+
+
+async def _job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx, with_gids=False)
     try:
         await asyncio.to_thread(_track_results, _cfg(ctx), _store(ctx), net)
@@ -691,8 +739,14 @@ async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def job_sync(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    async with _SHEET_LOCK:
+        await _job_sync(ctx)
+
+
+async def _job_sync(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx)
-    for w in await asyncio.to_thread(sync, _cfg(ctx), net):
+    plan = _store(ctx).get_setting("plan_sheet")
+    for w in await asyncio.to_thread(sync, _cfg(ctx), net, None, plan):
         log.warning(w)
 
 
@@ -721,6 +775,8 @@ def main() -> None:
     app.add_handler(CommandHandler("events", cmd_events))
     app.add_handler(CommandHandler("settracker", cmd_settracker))
     app.add_handler(CommandHandler("setsovetnik", cmd_setsovetnik))
+    app.add_handler(CommandHandler("setplan", cmd_setplan))
+    app.add_handler(CommandHandler("setmoney", cmd_setmoney))
     app.add_handler(CommandHandler("join", cmd_join))
     app.add_handler(CommandHandler("addpartner", cmd_addpartner))
     app.add_handler(CommandHandler("access", cmd_access))

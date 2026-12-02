@@ -38,6 +38,11 @@ class Partner:
     telegram: str = ""        # @username без @, в нижнем регистре
     added: "date | None" = None   # когда добавлен (для песочницы: перевод через 2 недели)
     emails: list[str] = field(default_factory=list)   # Google-почта для доступа к таблице
+    mode: str = ""            # режим из колонки «Режим»: профессиональный / бизнес-хобби / без режима / архив
+
+    @property
+    def archived(self) -> bool:
+        return self.mode == "Архив"
 
     @property
     def username(self) -> str:
@@ -58,7 +63,7 @@ class Directory:
     def from_records(cls, raw: list[dict]) -> "Directory":
         return cls([Partner(name=x["name"], aliases=x.get("aliases", []),
                             telegram=x.get("telegram", ""), added=x.get("added"),
-                            emails=x.get("emails", [])) for x in raw])
+                            emails=x.get("emails", []), mode=x.get("mode", "")) for x in raw])
 
     @classmethod
     def load(cls, path: str) -> "Directory":

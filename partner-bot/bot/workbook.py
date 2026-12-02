@@ -166,6 +166,9 @@ class PartnerTab:
     status_col: int | None = None                    # «Текущий статус»
     next_date_col: int | None = None                 # «Следующий шаг: дата»
     event_col: int | None = None                     # «Мероприятие» (нет — колонок мероприятий ещё нет)
+    product_col: int | None = None                   # «Продукт» (нет — колонок покупок ещё нет)
+    purchases_col: int | None = None                 # «Покупки (пишет бот)»
+    source_col: int | None = None                    # «Откуда пришёл»
 
     def history_full_soon(self) -> bool:
         """У кого-то из клиентов осталось меньше двух свободных пар касаний."""
@@ -258,6 +261,7 @@ def _parse_rows(title: str, rows: list[tuple], sandbox: bool) -> PartnerTab:
     c_status, c_desc = find("текущий статус"), find("что происходит")
     c_contact, c_stage = find("контакт"), idx.get("этап")
     c_event, c_att, c_reg = find("мероприятие"), idx.get("был"), find("в советнике")
+    c_product, c_purch = idx.get("продукт"), find("покупки")
     c_next_date, c_next_what = find("следующий шаг: дата"), find("следующий шаг: что")
     touch_cols = []
     for i, h in enumerate(head):
@@ -278,7 +282,8 @@ def _parse_rows(title: str, rows: list[tuple], sandbox: bool) -> PartnerTab:
 
     tab = PartnerTab(name=title, sandbox=sandbox, touch_cols=touch_cols, plan_col=c_date,
                      time_col=find("время"), next_what_col=c_next_what, contact_col=c_contact,
-                     desc_col=c_desc, event_col=c_event, status_col=c_status, next_date_col=c_next_date)
+                     desc_col=c_desc, event_col=c_event, status_col=c_status, next_date_col=c_next_date,
+                     product_col=c_product, purchases_col=c_purch, source_col=c_src)
     for offset, row in enumerate(rows[1:], 1):
         r_num = HEADER_ROW + offset
         name = _clean(cell(row, c_name))
@@ -298,6 +303,8 @@ def _parse_rows(title: str, rows: list[tuple], sandbox: bool) -> PartnerTab:
                                     minutes=_num(cell(row, find("время"))),
                                     event=_clean(cell(row, c_event)), attended=_flag(cell(row, c_att)),
                                     registered=_flag(cell(row, c_reg)),
+                                    product=_clean(cell(row, c_product)),
+                                    purchases=_clean(cell(row, c_purch)),
                                     next_date=to_date(cell(row, c_next_date)),
                                     next_what=_clean(cell(row, c_next_what))))
         d = to_date(cell(row, c_date))

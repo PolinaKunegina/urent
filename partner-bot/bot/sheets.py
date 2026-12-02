@@ -46,6 +46,8 @@ class Lead:
     event: str = ""                 # «Мероприятие»: «дд.мм · Название» из справочника
     attended: bool = False          # «Был» на этом мероприятии
     registered: bool = False        # «В Советнике»
+    product: str = ""               # «Продукт»: что купил (из справочника продуктов)
+    purchases: str = ""             # «Покупки (пишет бот)»: все покупки клиента с датами
 
     def dates(self) -> list[date]:
         return [t.when for t in self.touches if t.when]
@@ -232,6 +234,12 @@ PARTNERS_HEADER = ["Партнёр", "Telegram", "Как ещё пишут в к
                    "Почта (Google) — доступ к своей вкладке"]
 
 
+def _mode(text: str) -> str:
+    from .modes import NO_MODE, normalize_mode
+    t = (text or "").strip()
+    return normalize_mode(t) or (NO_MODE if t else "")
+
+
 def parse_partners(xlsx: bytes, tab: str = PARTNERS_TAB) -> list[dict] | None:
     """Справочник из листа «Партнёры». None, если такого листа нет."""
     wb = load_workbook(io.BytesIO(xlsx), data_only=True, read_only=True)
@@ -249,6 +257,7 @@ def parse_partners(xlsx: bytes, tab: str = PARTNERS_TAB) -> list[dict] | None:
     i_name, i_tg, i_alias = idx("партн", "имя"), idx("telegram", "телеграм", "ник"), idx("как ещё", "вариант", "алиас")
     i_added = idx("добавлен")
     i_email = idx("почта", "email", "e-mail")
+    i_mode = idx("режим")
     if i_name is None:
         return []
     out = []
@@ -261,5 +270,5 @@ def parse_partners(xlsx: bytes, tab: str = PARTNERS_TAB) -> list[dict] | None:
         added = to_date(r[i_added]) if i_added is not None and i_added < len(r) else None
         from .access import split_emails
         out.append({"name": name, "telegram": get(i_tg), "aliases": aliases, "added": added,
-                    "emails": split_emails(get(i_email))})
+                    "emails": split_emails(get(i_email)), "mode": _mode(get(i_mode))})
     return out

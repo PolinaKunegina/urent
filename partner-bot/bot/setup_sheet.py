@@ -14,6 +14,7 @@ from datetime import date
 from urllib.parse import quote
 
 from .guide import GUIDE, GUIDE_TAB, guide_requests, guide_values
+from .modes import ARCHIVE_PREFIX
 from .partners import Directory
 from .workbook import (MONTH_COL, PLAN_COL0, PLAN_HEADERS, STATUSES, col_letter, link_cell,
                        month_block_requests, month_block_values, partner_links,
@@ -144,14 +145,15 @@ def write_toc(sh: Sheet, directory: Directory, tabs: dict[str, int], sandbox: bo
         [f"Общая статистика — на листе «{SUMMARY}»."],
         ["Партнёр", "Вкладка", "Telegram"],
     ]
-    for p in directory.partners:
+    shown = [p for p in directory.partners if not p.archived]
+    for p in shown:
         gid = tabs.get(p.name)
         link = "Открыть →" if gid is not None else "вкладка появится в течение часа"
         rows.append([p.name, link, "@" + p.telegram.strip().lstrip("@") if p.username else ""])
     sh.clear(f"'{TOC}'!A1:C300")
     sh.put(f"'{TOC}'!A1", rows)
     links = [link_cell(tabs[TOC], 6 + i, 1, [("Открыть →", f"#gid={tabs[p.name]}")])
-             for i, p in enumerate(directory.partners) if tabs.get(p.name) is not None]
+             for i, p in enumerate(shown) if tabs.get(p.name) is not None]
     if tabs.get(GUIDE_TAB) is not None:
         links.append(link_cell(tabs[TOC], 2, 1, [("📖 Открыть инструкцию", f"#gid={tabs[GUIDE_TAB]}")]))
     sh.batch(links)
@@ -178,7 +180,7 @@ def ensure_structure(session, spreadsheet_id: str, directory: Directory, today: 
         sh.batch([link_cell(gid, 0, 1, [("← Оглавление", f"#gid={tabs[TOC]}")])])
     created = []
     for p in directory.partners:
-        if p.name in tabs:
+        if p.name in tabs or p.archived or ARCHIVE_PREFIX + p.name in tabs:
             continue
         tabs[p.name] = create_partner_tab(sh, p.name, today, (prefill or {}).get(p.name))
         created.append(p.name)
@@ -680,3 +682,69 @@ def rewrite_guide(sh: Sheet, sandbox: bool = False) -> int:
         reqs.append(link_cell(gid, 0, 1, [("← Оглавление", f"#gid={sh.tabs()[TOC]}")]))
     sh.batch(reqs)
     return gid
+
+
+# ---------- режимы и архив ----------
+
+_TITLES: dict[tuple[str, str], str] = {}     # (таблица, вкладка) → заголовок, уже записанный в A1
+
+
+def mode_column_requests(gid: int, col: int) -> list[dict]:
+    from .modes import MODES
+    return [
+        _text_row(gid, 0, col, ["Режим (из таблицы планирования; «Архив» — вручную)"]),
+        {"setDataValidation": {"range": {"sheetId": gid, "startRowIndex": 1, "endRowIndex": 300,
+                                         "startColumnIndex": col, "endColumnIndex": col + 1},
+                               "rule": {"condition": {"type": "ONE_OF_LIST",
+                                                      "values": [{"userEnteredValue": m} for m in MODES]},
+                                        "showCustomUi": True, "strict": False}}},
+        {"updateDimensionProperties": {"range": {"sheetId": gid, "dimension": "COLUMNS",
+                                                 "startIndex": col, "endIndex": col + 1},
+                                       "properties": {"pixelSize": 190}, "fields": "pixelSize"}},
+    ]
+
+
+def sync_modes(sh: Sheet, directory: Directory, plan_values: list[list] | None, tabs: dict[str, int]) -> list[str]:
+    """Режимы из таблицы планирования → колонка «Режим» листа «Партнёры» и заголовки вкладок;
+    «Архив» → вкладка прячется. Возвращает, что поменялось (для журнала)."""
+    from .modes import MODE_HEADER, archive_requests, mode_updates, parse_plan, tab_title
+    from .workbook import col_letter
+    done = []
+    rows = sh.get_values(f"'{PARTNERS}'!A1:Z300")
+    head = [str(c).strip().lower() for c in (rows[0] if rows else [])]
+    c_mode = next((i for i, h in enumerate(head) if h.startswith(MODE_HEADER.lower())), None)
+    if c_mode is None and PARTNERS in tabs:
+        c_mode = max(len(head), 5)
+        sh.batch(mode_column_requests(tabs[PARTNERS], c_mode))
+        done.append("колонка «Режим» на листе «Партнёры»")
+    if plan_values and c_mode is not None:
+        want = mode_updates(directory.partners, parse_plan(plan_values))
+        data = []
+        for i, r in enumerate(rows[1:], 2):
+            name = str(r[0]).strip() if r else ""
+            if name in want:
+                data.append({"range": f"'{PARTNERS}'!{col_letter(c_mode)}{i}", "values": [[want[name]]]})
+                next(p for p in directory.partners if p.name == name).mode = want[name]
+        if data:
+            r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate",
+                          json={"valueInputOption": "RAW", "data": data}, timeout=60)
+            r.raise_for_status()
+            done.append(f"режимы: {', '.join(f'{k} → {v}' for k, v in want.items())}")
+    reqs = archive_requests(directory.partners, tabs)
+    if reqs:
+        sh.batch(reqs)
+        done.append(f"архив: {len(reqs)} вкладок")
+        tabs.update(sh.tabs())
+    titles = []
+    for p in directory.partners:
+        if p.archived or p.name not in tabs:
+            continue
+        t = tab_title(p.name, p.mode)
+        if _TITLES.get((sh.id, p.name)) != t:
+            titles.append({"range": f"'{p.name}'!A1", "values": [[t]]})
+            _TITLES[(sh.id, p.name)] = t
+    if titles:
+        r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate",
+                      json={"valueInputOption": "RAW", "data": titles}, timeout=60)
+        r.raise_for_status()
+    return done

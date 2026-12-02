@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS invitations (    -- журнал приглашени
     first_seen TEXT, current INTEGER DEFAULT 1,
     PRIMARY KEY (book, tab, client, event)
 );
+CREATE TABLE IF NOT EXISTS purchases (      -- покупки клиентов: пара «клиент — продукт», когда увидели
+    book TEXT, tab TEXT, client TEXT, product TEXT, day TEXT,
+    PRIMARY KEY (book, tab, client, product)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -110,3 +114,11 @@ class Store:
                 [(r["book"], r["tab"], r["client"], r["event"], r.get("contact", ""), int(bool(r.get("attended"))),
                   int(bool(r.get("registered"))), r.get("status_at_event"), r.get("first_seen"),
                   int(bool(r.get("current")))) for r in rows])
+
+    def purchases(self) -> list[tuple]:
+        return self.db.execute("SELECT book, tab, client, product, day FROM purchases").fetchall()
+
+    def add_purchases(self, rows: list[tuple]) -> None:
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO purchases(book, tab, client, product, day) VALUES (?,?,?,?,?)",
+                                rows)
