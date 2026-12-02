@@ -98,6 +98,38 @@ def _today(cfg: Config):
     return datetime.now(cfg.tz).date()
 
 
+SETTINGS_TAB = "_настройки"
+_SHEET_KEYS = ("tracker_sheet", "plan_sheet", "money_sheet", "products", "money_skip", "sovetnik_folder")
+
+
+def _sheet_settings(ctx) -> dict:
+    """Скрытый лист «_настройки» в основной таблице: ключ | значение (ссылка или on/off).
+    Так руководитель может подключить таблицы без команд; команды бота главнее листа."""
+    import time
+    cache = ctx.application.bot_data.get("sheet_settings")
+    if cache and time.time() - cache[0] < 600:
+        return cache[1]
+    out = {}
+    try:
+        from .setup_sheet import Sheet
+        from .sheets import google_session
+        cfg = _cfg(ctx)
+        sid = _store(ctx).get_setting("sheet_id") or cfg.sheet_id
+        rows = Sheet(google_session(cfg.service_account_file), sid).get_values(f"'{SETTINGS_TAB}'!A1:B40")
+        for r in rows:
+            if len(r) >= 2 and str(r[0]).strip() in _SHEET_KEYS and str(r[1]).strip():
+                k, v = str(r[0]).strip(), str(r[1]).strip()
+                out[k] = v if k in ("products", "money_skip") else (_drive_id_from(v) or v)
+    except Exception:
+        log.debug("Лист «_настройки» не прочитан", exc_info=True)
+    ctx.application.bot_data["sheet_settings"] = (time.time(), out)
+    return out
+
+
+def _setting(ctx, key: str) -> str | None:
+    return _store(ctx).get_setting(key) or _sheet_settings(ctx).get(key)
+
+
 def _apply_overrides(ctx) -> None:
     """Таблицы, заданные из Telegram (/setsheet, /setsandbox), главнее .env."""
     cfg, store = _cfg(ctx), _store(ctx)
@@ -618,7 +650,7 @@ async def cmd_moneyskip(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Каждые 30 минут: таблица «Деньги» (если подключена /setmoney)."""
     store = _store(ctx)
-    money = store.get_setting("money_sheet")
+    money = await asyncio.to_thread(_setting, ctx, "money_sheet")
     if not money:
         return
     async with _SHEET_LOCK:
@@ -630,11 +662,11 @@ async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if store.get_setting("admin_email") and store.get_setting("admin_password"):
             from .admin_api import Admin
             admin = Admin(store.get_setting("admin_email"), store.get_setting("admin_password"))
-        skip = {x.strip() for x in (store.get_setting("money_skip") or "").split(",") if x.strip()}
+        skip = {x.strip() for x in (_setting(ctx, "money_skip") or "").split(",") if x.strip()}
         try:
             session = google_session(cfg.service_account_file)
             for w in await asyncio.to_thread(run, session, store, net, money,
-                                             store.get_setting("tracker_sheet") or "", admin, skip):
+                                             _setting(ctx, "tracker_sheet") or "", admin, skip):
                 log.warning(w)
         except Exception:
             log.exception("«Деньги»: не удалось обновить")
@@ -673,10 +705,10 @@ async def _job_events(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         session = google_session(cfg.service_account_file)
         for w in await asyncio.to_thread(run, session, store, net.books, cfg.tz, net.today,
-                                         store.get_setting("tracker_sheet") or "",
-                                         store.get_setting("sovetnik_folder") or "",
-                                         store.get_setting("money_sheet") or "",
-                                         store.get_setting("products") == "on"):
+                                         _setting(ctx, "tracker_sheet") or "",
+                                         _setting(ctx, "sovetnik_folder") or "",
+                                         _setting(ctx, "money_sheet") or "",
+                                         (_setting(ctx, "products") or "").lower() == "on"):
             log.warning(w)
     except Exception:
         log.exception("Мероприятия: не удалось обновить")
@@ -838,7 +870,7 @@ async def job_sync(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def _job_sync(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx)
-    plan = _store(ctx).get_setting("plan_sheet")
+    plan = await asyncio.to_thread(_setting, ctx, "plan_sheet")
     for w in await asyncio.to_thread(sync, _cfg(ctx), net, None, plan):
         log.warning(w)
 

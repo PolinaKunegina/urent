@@ -243,11 +243,12 @@ def run(session, store, books, today: date, events: list, money_id: str = "") ->
            + [[names[i] if i < len(names) else "", sources[i] if i < len(sources) else ""]
               for i in range(max(len(names), len(sources)))], raw=True)
     seen = store.purchases()
+    archived = {p.name for b in books for p in b.directory.partners if p.archived}
     for b in books:
         bsh = sh if b is main else Sheet(session, b.sheet_id)
         data = []
         for t in b.tabs:
-            if t.name not in b.gids:
+            if t.name not in b.gids or t.name in archived:      # архивные вкладки не трогаем
                 continue
             try:
                 if upgrade_product_cols(bsh, t, b.gids[t.name], today):
