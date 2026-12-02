@@ -344,3 +344,64 @@ def money_rows(deals: list[Deal], cash: list[Cash]) -> list[list]:
     rows += [[d.day, d.partner, d.product, d.paid or 0] for d in deals]
     rows += [[c.day, c.partner, c.product or c.item, c.amount or 0] for c in cash if c.check != MATCHED]
     return rows
+
+
+# ---------- запись в таблицу «Деньги» (бот, каждые 30 минут) ----------
+
+def _txt(x):
+    """Дата → «дд.мм.гггг» (таблица в русской локали поймёт её как дату), число как есть."""
+    return x.strftime("%d.%m.%Y") if isinstance(x, date) else ("" if x is None else x)
+
+
+def calc_values(rep: list, sep: str) -> list[list]:
+    """«_расчёт»: A–H — партнёры за выбранный на дашборде период (формулы), J — список партнёров."""
+    from .workbook import fx
+    P, Q = "Дашборд!$C$3", "Дашборд!$E$3"
+    rows = [["Партнёр", "Режим", "Ключевой", "Продаж, шт", "Сумма, ₽", "Лидов", "Лидов с мероприятий",
+             "Посещений встреч", "", "Все"]]
+    for i, p in enumerate(rep, start=2):
+        a = f"$A{i}"
+        rows.append([p.name, p.mode,
+                     fx(f'=IF(IFERROR(VLOOKUP({a},Партнёры!$A:$C,3,0),FALSE),"★","")', sep),
+                     fx(f'=COUNTIFS(Сделки!$B:$B,{a},Сделки!$A:$A,">="&{P},Сделки!$A:$A,"<="&{Q})', sep),
+                     fx(f'=SUMIFS(Сделки!$H:$H,Сделки!$B:$B,{a},Сделки!$A:$A,">="&{P},Сделки!$A:$A,"<="&{Q})', sep),
+                     fx(f'=COUNTIFS(Лиды!$B:$B,{a},Лиды!$A:$A,">="&{P},Лиды!$A:$A,"<="&{Q})', sep),
+                     fx(f'=COUNTIFS(Лиды!$B:$B,{a},Лиды!$F:$F,"?*",Лиды!$A:$A,">="&{P},Лиды!$A:$A,"<="&{Q})', sep),
+                     fx(f'=COUNTIFS(Посещения!$D:$D,{a},Посещения!$E:$E,TRUE,Посещения!$A:$A,">="&{P},'
+                        f'Посещения!$A:$A,"<="&{Q})', sep),
+                     "", p.name])
+    return rows
+
+
+def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict) -> list[list]:
+    """Лист «Партнёры»: режим и ссылку пишет бот, «Ключевой» и «Линия от Кира» — люди, их сохраняем."""
+    marks = {str(r[0]).strip(): (r[2] if len(r) > 2 else False, r[3] if len(r) > 3 else "")
+             for r in old[1:] if r and str(r[0]).strip()}
+    rows = [PARTNERS_HEAD]
+    for p in partners:
+        key, line = marks.get(p.name, (False, ""))
+        key = key is True or str(key).upper() in ("TRUE", "ИСТИНА", "1", "✓")
+        rows.append([p.name, modes.get(p.name, ""), key, line, links.get(p.name, ""),
+                     "@" + p.telegram.lstrip("@") if p.telegram else ""])
+    return rows
+
+
+def keep_manual_visits(old: list[list], visits: list[Visit], today: date) -> list[Visit]:
+    """Галочку «Был» команда может снять, а строку — добавить вручную: такие правки не затираем."""
+    out = list(visits)
+    by_key = {(v.day, v.partner): v for v in visits}
+    for r in old[1:]:
+        if len(r) < 5 or not r[0] or not r[3]:
+            continue
+        day = _day(str(r[0]), today)
+        if not day:
+            continue
+        came = r[4] is True or str(r[4]).upper() in ("TRUE", "ИСТИНА")
+        src = str(r[6]).strip() if len(r) > 6 else ""
+        v = by_key.get((day, str(r[3]).strip()))
+        if v is not None:
+            v.came = came                                      # трекер говорит «был», команда сняла галочку
+        elif src and src != "трекер":
+            out.append(Visit(day, str(r[1]), str(r[2]), str(r[3]).strip(), came,
+                             str(r[5]) if len(r) > 5 else "", src))
+    return out

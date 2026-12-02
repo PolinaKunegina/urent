@@ -62,6 +62,7 @@ HELP = (
     "/promote Фамилия Имя — перевести из песочницы в основную таблицу (доступ — по той же почте)\n"
     "/access Фамилия Имя почта — выдать доступ уже добавленному партнёру\n"
     "/products on|off — колонки «Продукт» и «Покупки» у партнёров\n"
+    "/setadmin почта пароль — вход бота в админку для оплат (в личке; сообщение бот удалит)\n"
     "/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд\n"
     "/setplan ссылка — таблица планирования: режимы партнёров (в отчёты — профессиональный и бизнес-хобби)\n"
     "/myid — id чата и пользователя"
@@ -565,6 +566,80 @@ async def cmd_setmoney(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "«Продукты» появятся в списке у партнёров.")
 
 
+async def cmd_setadmin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/setadmin почта пароль — вход бота в админку (только чтение). Сообщение с паролем бот удаляет."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    msg = update.effective_message
+    try:
+        await msg.delete()                                    # пароль не остаётся в переписке
+    except Exception:
+        pass
+    if update.effective_chat.type != "private":
+        await ctx.bot.send_message(update.effective_chat.id, "Пароль — только в личке бота. Сообщение я удалил.")
+        return
+    args = ctx.args or []
+    if len(args) < 2:
+        await ctx.bot.send_message(update.effective_chat.id, "Так: /setadmin почта пароль (сообщение я сразу удалю)")
+        return
+    email, password = args[0], " ".join(args[1:])
+    from .admin_api import Admin, AdminError
+    try:
+        a = Admin(email, password)
+        await asyncio.to_thread(a.login)
+        n = len(await asyncio.to_thread(a.purchases, 200))
+    except AdminError as exc:
+        await ctx.bot.send_message(update.effective_chat.id, f"❌ {exc}")
+        return
+    except Exception as exc:
+        await ctx.bot.send_message(update.effective_chat.id, f"❌ Админка не ответила: {exc.__class__.__name__}")
+        return
+    store = _store(ctx)
+    store.set_setting("admin_email", email)
+    store.set_setting("admin_password", password)
+    await ctx.bot.send_message(update.effective_chat.id,
+                               f"✅ Вошёл в админку, вижу оплаты ({n} последних). Касса в «Деньгах» обновится "
+                               "в течение 30 минут, дальше — сама каждые полчаса.")
+
+
+async def cmd_moneyskip(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/moneyskip Фамилия Имя — тестовую вкладку не считать в «Деньгах» (повтор — вернуть)."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    name = " ".join(ctx.args or []).strip()
+    store = _store(ctx)
+    skip = {x.strip() for x in (store.get_setting("money_skip") or "").split(",") if x.strip()}
+    if name:
+        skip ^= {name}
+        store.set_setting("money_skip", ",".join(sorted(skip)))
+    await update.effective_message.reply_text("Не считаю в «Деньгах»: " + (", ".join(sorted(skip)) or "никого"))
+
+
+async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Каждые 30 минут: таблица «Деньги» (если подключена /setmoney)."""
+    store = _store(ctx)
+    money = store.get_setting("money_sheet")
+    if not money:
+        return
+    async with _SHEET_LOCK:
+        from .money_sync import run
+        from .sheets import google_session
+        cfg = _cfg(ctx)
+        net = await _network(ctx)
+        admin = None
+        if store.get_setting("admin_email") and store.get_setting("admin_password"):
+            from .admin_api import Admin
+            admin = Admin(store.get_setting("admin_email"), store.get_setting("admin_password"))
+        skip = {x.strip() for x in (store.get_setting("money_skip") or "").split(",") if x.strip()}
+        try:
+            session = google_session(cfg.service_account_file)
+            for w in await asyncio.to_thread(run, session, store, net, money,
+                                             store.get_setting("tracker_sheet") or "", admin, skip):
+                log.warning(w)
+        except Exception:
+            log.exception("«Деньги»: не удалось обновить")
+
+
 async def cmd_setsovetnik(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_manager(ctx, update):
         return await _deny(update)
@@ -796,6 +871,8 @@ def main() -> None:
     app.add_handler(CommandHandler("setplan", cmd_setplan))
     app.add_handler(CommandHandler("setmoney", cmd_setmoney))
     app.add_handler(CommandHandler("products", cmd_products))
+    app.add_handler(CommandHandler("setadmin", cmd_setadmin))
+    app.add_handler(CommandHandler("moneyskip", cmd_moneyskip))
     app.add_handler(CommandHandler("join", cmd_join))
     app.add_handler(CommandHandler("addpartner", cmd_addpartner))
     app.add_handler(CommandHandler("access", cmd_access))
@@ -812,6 +889,7 @@ def main() -> None:
     jq.run_repeating(job_sync, interval=3600, first=30, name="sync")
     jq.run_repeating(job_results, interval=300, first=60, name="results")
     jq.run_repeating(job_events, interval=300, first=120, name="events")
+    jq.run_repeating(job_money, interval=1800, first=180, name="money")
 
     log.info("Бот запущен: сводка в %s, напоминание в %s, руководители %s",
              cfg.report_time, cfg.reminder_time, cfg.managers)

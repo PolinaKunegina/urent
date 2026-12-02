@@ -1,0 +1,85 @@
+"""Каждые 30 минут: таблица «Деньги» — касса из админки и трекера, сделки из воронки, сверка,
+лиды, посещения, свод по месяцам. Дашборд — формулы, его бот не трогает."""
+from __future__ import annotations
+
+import logging
+from datetime import date
+
+from .money import (CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
+                    cash_values, deals_values, funnel_deals, funnel_leads, keep_manual_visits,
+                    keep_partner_marks, mark_later, money_rows, month_values, parse_tracker_money,
+                    reconcile, visits_values, _txt)
+from .modes import ARCHIVE, REPORTING
+from .products import PRODUCTS_TAB, parse_products
+from .setup_sheet import API, Sheet
+
+log = logging.getLogger(__name__)
+DATA_TABS = {"Сделки": 13, "Касса": 13, "Лиды": 7, "Посещения": 7, "Посещаемость": 12, "По месяцам": 9}
+
+
+def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1") -> None:
+    rows = [[_txt(x) for x in r] for r in rows]
+    end_col = chr(ord("A") + width - 1)
+    sh.clear(f"'{tab}'!A1:{end_col}5000" if start == "A1" else f"'{tab}'!{start}:{end_col}5000")
+    if rows:
+        sh.put(f"'{tab}'!{start}", rows)
+
+
+def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, skip_tabs: set | None = None
+        ) -> list[str]:
+    warnings = []
+    main = next((b for b in net.books if not b.sandbox), None)
+    if main is None or not money_id:
+        return warnings
+    today = net.today
+    sh = Sheet(session, money_id)
+    products = Products(parse_products(sh.get_values(f"'{PRODUCTS_TAB}'!A1:G200")))
+    d = main.directory
+    modes = {p.name: p.mode for p in d.partners}
+    links = {n: f"https://docs.google.com/spreadsheets/d/{main.sheet_id}/edit#gid={g}" for n, g in main.gids.items()}
+    tabs = [t for b in net.books for t in b.tabs if modes.get(t.name) != ARCHIVE and t.name not in (skip_tabs or set())]
+
+    from .events_sync import EVENTS_TAB, parse_event_rows
+    events = parse_event_rows(Sheet(session, main.sheet_id).get_values(f"'{EVENTS_TAB}'!A5:F500"))
+
+    visits, cash = [], []
+    if tracker_id:
+        try:
+            from .events_sync import read_tracker
+            visits, cash = parse_tracker_money(read_tracker(session, tracker_id), d, today, events)
+        except Exception as exc:
+            warnings.append(f"Трекер не прочитан для «Денег» ({exc.__class__.__name__})")
+    if admin is not None:
+        try:
+            from .admin_api import admin_cash
+            got = admin_cash(admin, d)
+            numbers = {c.number for c in got if c.number}
+            cash = got + [c for c in cash if c.number not in numbers]     # оргвзнос из трекера, если в админке его нет
+        except Exception as exc:
+            log.exception("Админка: оплаты не получены")
+            warnings.append(f"Оплаты из админки не получены: {exc}")
+
+    deals = funnel_deals(tabs, modes, products, today, store.purchases())
+    mark_later(deals)
+    reconcile(deals, cash)
+    leads = funnel_leads(tabs, modes, events, today)
+    visits = keep_manual_visits(sh.get_values("'Посещения'!A1:G3000"), visits, today)
+    rep = [p for p in d.partners if p.mode in REPORTING] or [p for p in d.partners if p.mode != ARCHIVE]
+    active = [p for p in d.partners if p.mode != ARCHIVE]
+
+    _write(sh, "Сделки", deals_values(deals, modes, links), len(DEALS_HEAD))
+    _write(sh, "Касса", cash_values(cash), len(CASH_HEAD))
+    _write(sh, "Лиды", [LEADS_HEAD] + leads, len(LEADS_HEAD))
+    _write(sh, "Посещения", visits_values(visits), 7)
+    grid = attendance_grid(visits, [p.name for p in rep])
+    _write(sh, "Посещаемость", grid, max(len(grid[0]), 12), start="A3")
+    partners_old = sh.get_values("'Партнёры'!A1:F200")
+    _write(sh, "Партнёры", keep_partner_marks(partners_old, active, modes, links), 6)
+    marks = {r[0]: r[2] for r in keep_partner_marks(partners_old, active, modes, links)[1:]}
+    _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
+                                                               for p in rep]), 9)
+    sep = sh.sep()
+    _write(sh, "_расчёт", calc_values(rep, sep), 10)
+    _write(sh, "_расчёт", money_rows(deals, cash), 15, start="L1")
+    log.info("«Деньги»: сделок %d, оплат %d, лидов %d, посещений %d", len(deals), len(cash), len(leads), len(visits))
+    return warnings

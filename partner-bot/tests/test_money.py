@@ -56,3 +56,29 @@ def test_attendance_grid_marks_and_totals():
     g = attendance_grid(vs, ["Петрова Анна", "Котов Олег"])
     assert g[0] == ["Партнёр", "24.11 · продукт", "26.11 · бизнес", "Всего"]
     assert g[1] == ["Петрова Анна", "✓", "✓", 2] and g[2] == ["Котов Олег", "", "", 0]
+
+
+def test_admin_purchase_to_cash():
+    from bot.admin_api import purchase_to_cash
+    item = {"id": 869, "numberLabel": "№869", "paidAt": "2026-12-02T06:00:00Z", "paymentStatus": "paid",
+            "client": {"name": "Котов Олег", "email": "kotov@example.com"},
+            "product": {"title": "Подписка партнёра"}, "price": "8500", "bonusSpent": "500",
+            "referrer": {"name": "Аня Пе", "email": "anna@example.com"}}
+    DIR.partners[0].emails = ["anna@example.com"]
+    c = purchase_to_cash(item, DIR)
+    assert (c.day, c.payer, c.item, c.amount, c.cash, c.points, c.number, c.partner, c.source) == (
+        date(2026, 12, 2), "Котов Олег", "Подписка партнёра", 8500, 8000, 500, "869", "Петрова Анна", "админка")
+    assert purchase_to_cash({**item, "paymentStatus": "pending"}, DIR) is None
+    refunded = purchase_to_cash({**item, "paymentStatus": "refunded", "refundedAt": "x", "refundAmount": "8500"}, DIR)
+    assert refunded.amount == 0 and refunded.status == "возвращена"
+
+
+def test_manual_visit_edits_survive():
+    from bot.money import Visit, keep_manual_visits
+    bot_rows = [Visit(date(2026, 11, 24), "Встреча", "Продуктовая встреча", "Петрова Анна")]
+    old = [["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"],
+           ["24.11.2026", "Встреча", "Продуктовая встреча", "Петрова Анна", "FALSE", "", "трекер"],
+           ["26.11.2026", "Вечер", "Бизнес-встреча", "Котов Олег", True, "офлайн", "вручную"]]
+    out = keep_manual_visits(old, bot_rows, TODAY)
+    assert [(v.partner, v.came, v.source) for v in out] == [("Петрова Анна", False, "трекер"),
+                                                           ("Котов Олег", True, "вручную")]
