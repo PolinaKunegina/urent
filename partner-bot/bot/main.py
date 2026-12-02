@@ -61,6 +61,7 @@ HELP = (
     "/addpartner Фамилия Имя @ник почта — добавить новичка в песочницу и выдать доступ\n"
     "/promote Фамилия Имя — перевести из песочницы в основную таблицу (доступ — по той же почте)\n"
     "/access Фамилия Имя почта — выдать доступ уже добавленному партнёру\n"
+    "/products on|off — колонки «Продукт» и «Покупки» у партнёров\n"
     "/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд\n"
     "/setplan ссылка — таблица планирования: режимы партнёров (в отчёты — профессиональный и бизнес-хобби)\n"
     "/myid — id чата и пользователя"
@@ -533,6 +534,22 @@ async def cmd_setplan(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "«Профессиональный» и «Бизнес-хобби». «Архив» в колонке «Режим» прячет вкладку.")
 
 
+async def cmd_products(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/products on|off — колонки «Продукт» и «Покупки» на вкладках партнёров."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    arg = (ctx.args[0] if ctx.args else "").lower()
+    if arg not in ("on", "off"):
+        state = "включены" if _store(ctx).get_setting("products") == "on" else "выключены"
+        await update.effective_message.reply_text(f"Покупки сейчас {state}. Так: /products on или /products off")
+        return
+    _store(ctx).set_setting("products", arg)
+    await update.effective_message.reply_text(
+        "✅ Покупки включены: в течение 5 минут у партнёров появятся колонки «Продукт» и «Покупки» "
+        "после «Текущего статуса», а в «Откуда пришёл» — список мероприятий." if arg == "on"
+        else "⏸ Покупки выключены: колонки остаются, бот перестаёт их заполнять.")
+
+
 async def cmd_setmoney(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд."""
     if not _is_manager(ctx, update):
@@ -583,7 +600,8 @@ async def _job_events(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         for w in await asyncio.to_thread(run, session, store, net.books, cfg.tz, net.today,
                                          store.get_setting("tracker_sheet") or "",
                                          store.get_setting("sovetnik_folder") or "",
-                                         store.get_setting("money_sheet") or ""):
+                                         store.get_setting("money_sheet") or "",
+                                         store.get_setting("products") == "on"):
             log.warning(w)
     except Exception:
         log.exception("Мероприятия: не удалось обновить")
@@ -777,6 +795,7 @@ def main() -> None:
     app.add_handler(CommandHandler("setsovetnik", cmd_setsovetnik))
     app.add_handler(CommandHandler("setplan", cmd_setplan))
     app.add_handler(CommandHandler("setmoney", cmd_setmoney))
+    app.add_handler(CommandHandler("products", cmd_products))
     app.add_handler(CommandHandler("join", cmd_join))
     app.add_handler(CommandHandler("addpartner", cmd_addpartner))
     app.add_handler(CommandHandler("access", cmd_access))

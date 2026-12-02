@@ -215,7 +215,7 @@ def guest_requests(guests: list[list], tabs_by_name: dict, gids: dict) -> tuple[
 # ---------- целиком ----------
 
 def run(session, store, books, cfg_tz, today: date, tracker_id: str = "", sovetnik_folder: str = "",
-        money_id: str = "") -> list[str]:
+        money_id: str = "", products_on: bool = False) -> list[str]:
     """books: [(Book, PartnerTab-ы)] из load_network. Возвращает предупреждения."""
     warnings = []
     main = next((b for b in books if not b.sandbox), None)
@@ -247,12 +247,13 @@ def run(session, store, books, cfg_tz, today: date, tracker_id: str = "", sovetn
     for i, mark in marks:
         sh.put(f"'{GUESTS_TAB}'!F{i}", [[mark]], raw=True)
 
-    try:                                                      # покупки: колонки, списки, журнал
-        from .products import run as run_products
-        warnings += run_products(session, store, books, today, events, money_id)
-    except Exception as exc:
-        log.exception("Покупки: не удалось обновить")
-        warnings.append(f"Покупки не обновились ({exc.__class__.__name__})")
+    if products_on:                                           # покупки: колонки, списки, журнал (/products on)
+        try:
+            from .products import run as run_products
+            warnings += run_products(session, store, books, today, events, money_id)
+        except Exception as exc:
+            log.exception("Покупки: не удалось обновить")
+            warnings.append(f"Покупки не обновились ({exc.__class__.__name__})")
 
     pairs = [(b.sheet_id, b.tabs) for b in books]
     journal = update_journal(store.invitations(), pairs, ev_by_key, today)

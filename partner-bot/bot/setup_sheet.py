@@ -713,7 +713,7 @@ def sync_modes(sh: Sheet, directory: Directory, plan_values: list[list] | None, 
     rows = sh.get_values(f"'{PARTNERS}'!A1:Z300")
     head = [str(c).strip().lower() for c in (rows[0] if rows else [])]
     c_mode = next((i for i, h in enumerate(head) if h.startswith(MODE_HEADER.lower())), None)
-    if c_mode is None and PARTNERS in tabs:
+    if c_mode is None and PARTNERS in tabs and plan_values:     # колонку заводим, когда подключено планирование
         c_mode = max(len(head), 5)
         sh.batch(mode_column_requests(tabs[PARTNERS], c_mode))
         done.append("колонка «Режим» на листе «Партнёры»")
