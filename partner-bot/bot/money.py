@@ -356,7 +356,7 @@ def _txt(x):
 def calc_values(rep: list, sep: str) -> list[list]:
     """«_расчёт»: A–H — партнёры за выбранный на дашборде период (формулы), J — список партнёров."""
     from .workbook import fx
-    P, Q = "Дашборд!$C$3", "Дашборд!$E$3"
+    P, Q = "Дашборд!$K$3", "Дашборд!$L$3"          # начало и конец периода (считаются из выбора на дашборде)
     rows = [["Партнёр", "Режим", "Ключевой", "Продаж, шт", "Сумма, ₽", "Лидов", "Лидов с мероприятий",
              "Посещений встреч", "", "Все"]]
     for i, p in enumerate(rep, start=2):
@@ -434,3 +434,65 @@ def keep_manual_visits(old: list[list], visits: list[Visit], today: date) -> lis
             out.append(Visit(day, str(r[1]), str(r[2]), str(r[3]).strip(), came,
                              str(r[5]) if len(r) > 5 else "", src))
     return out
+
+
+MANUAL_CASH_TAB = "Касса вручную"
+MANUAL_CASH_HEAD = ["Дата оплаты", "Покупатель", "Почта", "Продукт", "Сумма, ₽", "Из них баллами, ₽",
+                    "№ покупки", "Партнёр", "Комментарий"]
+
+
+def parse_manual_cash(rows: list[list], directory, today: date) -> list[Cash]:
+    """Лист «Касса вручную»: наличные, переводы, пересланные уведомления о продажах."""
+    out = []
+    for r in rows[1:]:
+        get = lambda i: str(r[i]).strip() if i < len(r) and r[i] is not None else ""
+        day, amount = _day(get(0), today), _num(get(4))
+        if not day or not amount:
+            continue
+        points = _num(get(5)) or 0
+        partner = directory.resolve(get(7))[0] if get(7) and directory is not None else get(7)
+        out.append(Cash(day, get(1) or get(2), get(2).lower(), get(3), amount, amount - points, points, "оплачена",
+                        get(6).lstrip("№").strip(), partner if partner != "Без партнёра — уточнить" else "",
+                        "вручную", product=get(3)))
+    return out
+
+
+def merge_cash(*sources: list[Cash]) -> list[Cash]:
+    """Одна оплата — одна строка: по номеру покупки побеждает первый источник (админка, потом вручную, трекер)."""
+    out, numbers = [], set()
+    for src in sources:
+        for c in src:
+            if c.number and c.number in numbers:
+                continue
+            if c.number:
+                numbers.add(c.number)
+            out.append(c)
+    return out
+
+
+SALE_FIELDS = {"продукт": "product", "сумма": "amount", "покупатель": "payer", "почта": "email",
+               "партнёр": "partner", "партнер": "partner", "покупка": "purchase"}
+
+
+def parse_sale_message(text: str) -> dict | None:
+    """Уведомление «Новая продажа» из админки (переслано боту) → строка для «Кассы вручную»."""
+    if "новая продажа" not in (text or "").lower():
+        return None
+    f = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*([А-Яа-яЁё]+)\s*:\s*(.+)", line)
+        if m and m[1].lower() in SALE_FIELDS:
+            f[SALE_FIELDS[m[1].lower()]] = m[2].strip()
+    m = re.search(r"№\s*(\d+)(?:\s+от\s+(\d{1,2}\.\d{1,2}\.\d{2,4}))?", f.get("purchase", ""))
+    if not m or not f.get("amount"):
+        return None
+    partner = f.get("partner", "")
+    partner = re.sub(r"@\S+\s*", "", partner).strip() or partner
+    email = f.get("email", "")
+    return {"date": m[2] or "", "payer": f.get("payer", ""), "email": "" if email in ("—", "-") else email,
+            "product": f.get("product", ""), "amount": _num(f["amount"]), "number": m[1], "partner": partner}
+
+
+def sale_row(sale: dict) -> list:
+    return [sale["date"], sale["payer"], sale["email"], sale["product"], sale["amount"], "", sale["number"],
+            sale["partner"], "из уведомления «Новая продажа»"]

@@ -99,3 +99,20 @@ def test_partner_list_has_everyone():
     assert got == {"Петрова Анна": (True, "3", "вкладка"), "Котов Олег": (False, "", "архив"),
                    "Лисина Ада": (False, "", "только в таблице планирования"),
                    "Жуков Илья": (False, "", "из оплат админки"), "Орлов Пётр": (False, "", "добавлен вручную")}
+
+
+def test_sale_notification_and_manual_cash():
+    from bot.money import merge_cash, parse_manual_cash, parse_sale_message, sale_row
+    text = ("⚠️ письмо пришло не во «Входящие»\n💰 Новая продажа: Пакет партнёра — 120 000 ₽\n"
+            "Продукт: Пакет партнёра\nСумма: 120 000 ₽\nПокупатель: Олег\nПочта: oleg@example.com\n"
+            "Телефон: —\nПартнёр: @anya Аня Пе\nПокупка: №866 от 01.12.2026 14:02")
+    sale = parse_sale_message(text)
+    assert sale == {"date": "01.12.2026", "payer": "Олег", "email": "oleg@example.com", "product": "Пакет партнёра",
+                    "amount": 120000, "number": "866", "partner": "Аня Пе"}
+    rows = [["head"], sale_row(sale), ["03.12.2026", "Наличные", "", "Оргвзнос", "1 500", "", "", "", "наличными"]]
+    manual = parse_manual_cash(rows, DIR, TODAY)
+    assert [(c.number, c.amount, c.partner, c.source) for c in manual] == [
+        ("866", 120000, "Петрова Анна", "вручную"), ("", 1500, "", "вручную")]
+    admin = [Cash(date(2026, 12, 1), "Олег", item="Пакет партнёра", amount=120000, number="866", source="админка")]
+    assert len(merge_cash(admin, manual)) == 2        # №866 один раз, наличные отдельно
+    assert parse_sale_message("просто текст") is None

@@ -251,6 +251,8 @@ async def _notify_managers(ctx, text: str) -> None:
 
 
 async def on_private_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if _is_manager(ctx, update) and await _maybe_sale(update, ctx):
+        return
     if not ctx.user_data.get("join"):
         return
     u = update.effective_user
@@ -596,6 +598,36 @@ async def cmd_setmoney(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "✅ Таблица «Деньги» подключена. Дайте боту доступ «Редактор»: "
         "partners-pulse-bot@partners-pulse.iam.gserviceaccount.com. Через 5 минут продукты из листа "
         "«Продукты» появятся в списке у партнёров.")
+
+
+async def _maybe_sale(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Пересланное уведомление «Новая продажа» → строка в «Кассе вручную» таблицы «Деньги»."""
+    from .money import MANUAL_CASH_TAB, parse_sale_message, sale_row
+    sale = parse_sale_message(update.effective_message.text or update.effective_message.caption or "")
+    if not sale:
+        return False
+    money = await asyncio.to_thread(_setting, ctx, "money_sheet")
+    if not money:
+        await update.effective_message.reply_text("Таблица «Деньги» не подключена — некуда записать продажу.")
+        return True
+    from .setup_sheet import Sheet
+    from .sheets import google_session
+    sh = Sheet(google_session(_cfg(ctx).service_account_file), money)
+    try:
+        have = await asyncio.to_thread(sh.get_values, f"'{MANUAL_CASH_TAB}'!G2:G3000")
+        if any(str(r[0]).lstrip("№").strip() == sale["number"] for r in have if r):
+            await update.effective_message.reply_text(f"Покупка №{sale['number']} уже есть в «Кассе вручную».")
+            return True
+        await asyncio.to_thread(sh.append, f"'{MANUAL_CASH_TAB}'!A:I", [sale_row(sale)])
+    except Exception as exc:
+        log.exception("Не удалось записать продажу")
+        await update.effective_message.reply_text(f"❌ Не записалось: {exc.__class__.__name__}")
+        return True
+    await update.effective_message.reply_text(
+        f"✅ В кассе: №{sale['number']} · {sale['product']} · {sale['amount']:,.0f} ₽".replace(",", " ")
+        + (f" · партнёр {sale['partner']}" if sale["partner"] else "")
+        + ". На дашборде — в течение получаса.")
+    return True
 
 
 async def cmd_setadmin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

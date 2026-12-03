@@ -427,6 +427,23 @@ def pause_status_requests(tab, gid: int, sep: str) -> list[dict]:
     ]
 
 
+def refresh_status_lists(sh: Sheet, tabs: list, gids: dict) -> int:
+    """Список «Текущего статуса» на всех вкладках — как в коде (новые статусы появляются у всех)."""
+    from .workbook import CLIENT_ROWS, FIRST_ROW, HEADER_ROW, STATUSES
+    reqs = []
+    for t in tabs:
+        gid = gids.get(t.name)
+        if gid is None or t.status_col is None:
+            continue
+        reqs.append({"setDataValidation": {"range": {
+            "sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+            "startColumnIndex": t.status_col, "endColumnIndex": t.status_col + 1}, "rule": {
+            "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": x} for x in STATUSES]},
+            "showCustomUi": True, "strict": False}}})
+    sh.batch(reqs)
+    return len(reqs)
+
+
 def ensure_pause_status(sh: Sheet, tabs: list, gids: dict) -> int:
     """Один раз на вкладку: статус «Лид на паузе», если его правила ещё нет."""
     r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,conditionalFormats.booleanRule.condition)"},

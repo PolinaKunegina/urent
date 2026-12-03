@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from .money import (CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
+from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, merge_cash, parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
                     cash_values, deals_values, funnel_deals, funnel_leads, keep_manual_visits,
                     keep_partner_marks, mark_later, money_rows, month_values, parse_tracker_money,
                     reconcile, visits_values, _txt)
@@ -15,6 +15,13 @@ from .setup_sheet import API, Sheet
 
 log = logging.getLogger(__name__)
 DATA_TABS = {"Сделки": 13, "Касса": 13, "Лиды": 7, "Посещения": 7, "Посещаемость": 12, "По месяцам": 9}
+
+
+def _checkbox(gid, col: int, rows: int) -> dict:
+    """Флажки «Ключевой» и «Был»: значения бот переписывает, а флажок должен остаться флажком."""
+    return {"setDataValidation": {"range": {"sheetId": gid, "startRowIndex": 1, "endRowIndex": max(rows, 2) + 20,
+                                            "startColumnIndex": col, "endColumnIndex": col + 1},
+                                  "rule": {"condition": {"type": "BOOLEAN"}}}}
 
 
 def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1") -> None:
@@ -59,6 +66,20 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
             log.exception("Админка: оплаты не получены")
             warnings.append(f"Оплаты из админки не получены: {exc}")
 
+    tabs_ids = sh.tabs()
+    if MANUAL_CASH_TAB not in tabs_ids:
+        gid = sh.add_tab(MANUAL_CASH_TAB, index=3, rows=500, cols=len(MANUAL_CASH_HEAD))
+        sh.put(f"'{MANUAL_CASH_TAB}'!A1", [MANUAL_CASH_HEAD], raw=True)
+        sh.batch([{"updateSheetProperties": {"properties": {"sheetId": gid, "gridProperties": {"frozenRowCount": 1}},
+                                             "fields": "gridProperties.frozenRowCount"}},
+                  {"repeatCell": {"range": {"sheetId": gid, "startRowIndex": 0, "endRowIndex": 1},
+                                  "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
+                                  "fields": "userEnteredFormat.textFormat.bold"}}])
+        tabs_ids[MANUAL_CASH_TAB] = gid
+    manual = parse_manual_cash(sh.get_values(f"'{MANUAL_CASH_TAB}'!A1:I2000"), d, today)
+    admin_part = [c for c in cash if c.source == "админка"]
+    cash = merge_cash(admin_part, manual, [c for c in cash if c.source != "админка"])
+
     deals = funnel_deals(tabs, modes, products, today, store.purchases())
     mark_later(deals)
     reconcile(deals, cash)
@@ -86,6 +107,8 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
                                                                for p in rep]), 9)
+    sh.batch([_checkbox(tabs_ids[t], c, n) for t, c, n in (("Партнёры", 2, len(prow)), ("Посещения", 4, len(visits) + 1))
+              if t in tabs_ids])
     sep = sh.sep()
     _write(sh, "_расчёт", calc_values(rep, sep), 10)
     _write(sh, "_расчёт", money_rows(deals, cash), 15, start="L1")
