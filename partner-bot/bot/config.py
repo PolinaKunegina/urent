@@ -24,7 +24,7 @@ class Config:
     weekly_time: time = time(15, 0)          # в 15:00 — чтобы к пятнице успеть сделать презентацию
     tz: ZoneInfo = ZoneInfo("Europe/Moscow")
     exclude_status_regex: str = r"отказ"
-    closed_status_regex: str = r"стал ментором|оплатил пакет|240"   # сделка закрыта, касание не нужно
+    closed_status_regex: str = r"стал ментором|оплатил пакет|240|280|650"   # сделка закрыта, касание не нужно
     db_path: str = "data/bot.db"
     write_back: bool = True                  # подсветка и лист с часами (нужна Google Таблица)
     hours_tab: str = "Часы из чата"
@@ -74,7 +74,7 @@ def load_config() -> Config:
         weekly_time=_time(env("WEEKLY_REPORT_TIME", "15:00")) or time(15, 0),
         tz=ZoneInfo(env("TZ_NAME", "Europe/Moscow")),
         exclude_status_regex=env("EXCLUDE_STATUS_REGEX", r"отказ"),
-        closed_status_regex=env("CLOSED_STATUS_REGEX", r"стал ментором|оплатил пакет|240"),
+        closed_status_regex=env("CLOSED_STATUS_REGEX", r"стал ментором|оплатил пакет|240|280|650"),
         db_path=env("DB_PATH", "data/bot.db"),
         write_back=_bool(env("WRITE_BACK", "on")),
         hours_tab=env("HOURS_TAB", "Часы из чата"),

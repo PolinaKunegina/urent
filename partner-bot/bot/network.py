@@ -128,11 +128,11 @@ def compute_network(tabs: list[PartnerTab], today: date) -> list[PartnerStats]:
     return sorted(stats, key=lambda s: (s.sandbox, s.name.lower()))
 
 
-CAT_SHORT = {"leads": "новых контактов", "c95": "партнёры 95", "c240": "партнёры 240", "c5000": "продукты"}
+CAT_SHORT = {"leads": "новых контактов", "c95": "партнёры 95", "c240": "партнёры 280", "c5000": "продукты"}
 
 
 def month_line(goals: dict, results: dict) -> str:
-    """«партнёры 1/3 · 95 2/5 · 240 0/2 · интенсив 1/4»."""
+    """«партнёры 1/3 · 95 2/5 · 280 0/2 · интенсив 1/4»."""
     parts = []
     for k, _, _ in RESULT_CATS:
         g, r = goals.get(k), results.get(k, 0)

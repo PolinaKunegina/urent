@@ -194,7 +194,7 @@ SUMMARY_HEADER = [
     "Дней с фактом (из 7)", "Привлечение 7 дн, ч", "Прогрев 7 дн, ч", "Закрытие 7 дн, ч",
     "Привлечение 7 дн, людей", "Прогрев 7 дн, людей", "Закрытие 7 дн, людей",
     "Привлечение с 1-го числа, ч", "Прогрев с 1-го числа, ч", "Закрытие с 1-го числа, ч",
-    "Новые контакты: факт / цель", "Партнёры 95: факт / цель", "Партнёры 240: факт / цель",
+    "Новые контакты: факт / цель", "Партнёры 95: факт / цель", "Партнёры 280: факт / цель",
     "Маленький продукт: факт / цель",
 ]
 
@@ -425,6 +425,69 @@ def pause_status_requests(tab, gid: int, sep: str) -> list[dict]:
                 "format": {"backgroundColor": {"red": 0.93, "green": 0.93, "blue": 0.93},
                            "textFormat": {"bold": False, "foregroundColor": {"red": 0.4, "green": 0.4, "blue": 0.4}}}}}}},
     ]
+
+
+def migrate_statuses(sh: Sheet, tabs: list) -> int:
+    """Старые статусы в клиентских строках → новые («Оплатил 240» → «Оплатил 280»)."""
+    from .workbook import STATUS_MIGRATION
+    data = []
+    for t in tabs:
+        if t.status_col is None:
+            continue
+        for c in t.clients:
+            new = STATUS_MIGRATION.get((c.status or "").strip().lower())
+            if new and new != c.status:
+                data.append({"range": f"'{t.name}'!{col_letter(t.status_col)}{c.row}", "values": [[new]]})
+                c.status = new
+    if data:
+        r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data}, timeout=60)
+        r.raise_for_status()
+    return len(data)
+
+
+COLUMN_NOTES = {   # подсказки при наведении на заголовок вкладки партнёра
+    "имя клиента": "Фамилия и имя. Одна строка — один человек.",
+    "контакт": "По желанию: @ник, телефон или почта. Пригодится при переносе в Советник.",
+    "откуда пришёл": "Выберите мероприятие из списка или впишите свой вариант (рекомендация, соцсети). "
+                     "Отсюда считаются лиды с мероприятий.",
+    "следующий шаг: дата": "Когда следующий шаг. Двойной клик — календарь. Шаг сам уйдёт в историю касаний.",
+    "следующий шаг: что": "Что именно сделаете: «созвон», «пригласить на встречу 10.12».",
+    "время, мин": "Сколько минут займёт шаг: 15, 30, 60. Из минут считаются ваши часы.",
+    "этап": "Привлечение, прогрев или закрытие — из списка. Без этапа часы не посчитаются.",
+    "текущий статус": "Что сейчас с человеком — из списка. «Лид на паузе» + дата шага = строка не краснеет.",
+    "продукт": "Что купил — из списка. Сумму вписывать не нужно. При «Оплатил 95/280/650» и «Купил Книгу ЛУ» "
+               "подставится сам.",
+    "покупки (пишет бот)": "Все покупки человека с датами — бот пишет сам, править не нужно.",
+    "что происходит": "Пара слов: что волнует, о чём договорились.",
+    "мероприятие": "На какое мероприятие пригласили — из списка.",
+    "был": "Галочка — пришёл на это мероприятие.",
+    "в советнике": "Галочка — зарегистрировался в Советнике.",
+}
+
+
+def header_note_requests(tab, gid: int) -> list[dict]:
+    from .workbook import HEADER_ROW
+    reqs = []
+    cols = {"имя клиента": 1, "контакт": tab.contact_col, "откуда пришёл": tab.source_col,
+            "следующий шаг: дата": tab.next_date_col, "следующий шаг: что": tab.next_what_col,
+            "время, мин": tab.time_col, "текущий статус": tab.status_col, "продукт": tab.product_col,
+            "покупки (пишет бот)": tab.purchases_col, "что происходит": tab.desc_col, "мероприятие": tab.event_col}
+    if tab.event_col is not None:
+        cols["был"], cols["в советнике"] = tab.event_col + 1, tab.event_col + 2
+    if tab.next_what_col is not None and tab.time_col is not None:
+        cols["этап"] = tab.time_col + 1
+    for k, c in cols.items():
+        if c is not None:
+            reqs.append({"updateCells": {"rows": [{"values": [{"note": COLUMN_NOTES[k]}]}], "fields": "note",
+                                         "start": {"sheetId": gid, "rowIndex": HEADER_ROW - 1, "columnIndex": c}}})
+    reqs.append({"updateCells": {"rows": [{"values": [{"userEnteredValue": {"stringValue": HINT_TEXT()}}]}],
+                                 "fields": "userEnteredValue", "start": {"sheetId": gid, "rowIndex": 1, "columnIndex": 0}}})
+    return reqs
+
+
+def HINT_TEXT() -> str:
+    from .workbook import HINT_CLIENTS
+    return HINT_CLIENTS
 
 
 def refresh_status_lists(sh: Sheet, tabs: list, gids: dict) -> int:

@@ -24,8 +24,16 @@ def _checkbox(gid, col: int, rows: int) -> dict:
                                   "rule": {"condition": {"type": "BOOLEAN"}}}}
 
 
+def _cell(x, sep: str):
+    """Ссылка на вкладку партнёра — короткой ссылкой «открыть →», а не длинным адресом."""
+    if isinstance(x, str) and x.startswith("https://docs.google.com/"):
+        return f'=HYPERLINK("{x}"{sep}"открыть →")'
+    return _txt(x)
+
+
 def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1") -> None:
-    rows = [[_txt(x) for x in r] for r in rows]
+    sep = sh.sep()
+    rows = [[_cell(x, sep) for x in r] for r in rows]
     end_col = chr(ord("A") + width - 1)
     sh.clear(f"'{tab}'!A1:{end_col}5000" if start == "A1" else f"'{tab}'!{start}:{end_col}5000")
     if rows:

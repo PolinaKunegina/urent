@@ -294,7 +294,7 @@ def test_month_results(tmp_path):
     assert track(st, "B", [tab], TODAY) == []                     # повторно не засчитывает
     assert st.month_results("B", TODAY.strftime("%Y-%m")) == {("Петрова Анна", "c240"): 1,
                                                               ("Петрова Анна", "c5000"): 1}
-    assert month_line({"leads": 3, "c240": 2}, {"c240": 1}) == "новых контактов 0/3 · партнёры 240 1/2"
+    assert month_line({"leads": 3, "c240": 2}, {"c240": 1}) == "новых контактов 0/3 · партнёры 280 1/2"
 
 
 def test_month_block_parsed():
@@ -312,7 +312,7 @@ def test_month_block_parsed():
     assert tab.goals == {"leads": 3, "c95": 5, "c240": 2, "c5000": 4}
     assert tab.results == {"leads": 1, "c95": 2, "c240": 0, "c5000": 1}
     s = next(x for x in compute_network([tab], TODAY))
-    assert ("🎯 Месяц (факт/цель): новых контактов 1/3 · партнёры 95 2/5 · партнёры 240 0/2 · продукты 1/4"
+    assert ("🎯 Месяц (факт/цель): новых контактов 1/3 · партнёры 95 2/5 · партнёры 280 0/2 · продукты 1/4"
             in render_partner_status(s, TODAY))
     from bot.workbook import new_leads_in_month
     assert new_leads_in_month(tab, TODAY) == 5     # клиенты Анны с первым касанием в ноябре
@@ -418,7 +418,7 @@ def test_month_block_repaired_after_column_insert():
     rows = {r["updateCells"]["start"]["rowIndex"]: [v.get("userEnteredValue", {}) for v in r["updateCells"]["rows"][0]["values"]]
             for r in reqs if "updateCells" in r and "start" in r["updateCells"]}
     assert [v.get("stringValue") for v in rows[0]] == ["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95",
-                                                       "Партнёры 240", "Маленький продукт", "Выполнено"]
+                                                       "Партнёры 280", "Маленький продукт", "Выполнено"]
     assert [v.get("numberValue") for v in rows[1][1:5]] == [3, 5, 2, 4]
     assert rows[2][5]["formulaValue"] == '=IF(SUM(J2:M2)=0;"";SUM(J3:M3)/SUM(J2:M2))'
     clear = next(r["updateCells"]["range"] for r in reqs if "updateCells" in r and "range" in r["updateCells"])
@@ -427,7 +427,7 @@ def test_month_block_repaired_after_column_insert():
     assert '"protectedRangeId": 1' in text and '"protectedRangeId": 2' not in text
     assert text.count("addProtectedRange") == 4
     # собранный блок читается как правильный
-    for i, v in enumerate(["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95", "Партнёры 240",
+    for i, v in enumerate(["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95", "Партнёры 280",
                            "Маленький продукт", "Выполнено", None]):
         ws.cell(1, 9 + i).value = v
     buf = io.BytesIO()
@@ -540,3 +540,11 @@ def test_pause_rule_for_existing_tabs():
     reqs = json.dumps(pause_status_requests(t, 3, ";"), ensure_ascii=False)
     assert '"Лид на паузе"' in reqs and 'REGEXMATCH(LOWER($I5);\\"пауз\\");$E5>=TODAY()' in reqs
     assert '"index": 0' in reqs
+
+
+def test_status_240_becomes_280_and_book_status():
+    from bot.workbook import STATUS_MIGRATION, STATUSES, result_cats
+    assert "Оплатил 240" not in STATUSES and "Оплатил 280" in STATUSES and "Купил Книгу ЛУ" in STATUSES
+    assert STATUS_MIGRATION["оплатил 240"] == "Оплатил 280"
+    assert result_cats("Оплатил 280") == {"c240"} and result_cats("Оплатил 240") == {"c240"}
+    assert result_cats("Купил Книгу ЛУ") == {"c5000"}
