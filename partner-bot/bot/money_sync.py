@@ -141,5 +141,8 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     sep = sh.sep()
     _write(sh, "_расчёт", calc_values(rep, sep), 10)
     _write(sh, "_расчёт", money_rows(deals, cash, products), 7, start="L1")
+    from datetime import datetime, timedelta, timezone
+    stamp = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m %H:%M")
+    _write(sh, "_расчёт", [["Обновлено"], [stamp], ["Замечания"], ["; ".join(warnings) or "нет"]], 1, start="T1")
     log.info("«Деньги»: сделок %d, оплат %d, лидов %d, посещений %d", len(deals), len(cash), len(leads), len(visits))
     return warnings
