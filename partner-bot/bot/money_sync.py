@@ -132,7 +132,7 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     _write(sh, "Партнёры", prow, 7)
     marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
-                                                               for p in rep]), 9)
+                                                               for p in rep], money_rows(deals, cash)), 9)
     sh.batch([_checkbox(tabs_ids[t], c, n) for t, c, n in (("Партнёры", 2, len(prow)), ("Посещения", 4, len(visits) + 1))
               if t in tabs_ids])
     sep = sh.sep()

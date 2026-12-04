@@ -319,17 +319,23 @@ def attendance_grid(visits: list[Visit], partners: list[str], last: int = 10) ->
     return rows
 
 
-def month_values(deals: list[Deal], leads: list[list], visits: list[Visit], partners: list[tuple]) -> list[list]:
-    """partners: [(имя, режим, ключевой)]. Строка на партнёра и месяц, где что-то было."""
+def month_values(deals: list[Deal], leads: list[list], visits: list[Visit], partners: list[tuple],
+                 money: list[list] | None = None) -> list[list]:
+    """partners: [(имя, режим, ключевой)]. Строка на партнёра и месяц, где что-то было.
+    money — строки money_rows (дата, партнёр, продукт, сумма): деньги из воронки и кассы вместе."""
     rows = [MONTH_HEAD]
+    if money is not None:
+        deals = [Deal(r[0], r[1], "", r[2], paid=r[3]) for r in money[1:] if r[1]]
     months = sorted({d.day.strftime("%Y-%m") for d in deals} | {l[0].strftime("%Y-%m") for l in leads}
                     | {v.day.strftime("%Y-%m") for v in visits}, reverse=True)
     for m in months:
         for name, mode, key in partners:
-            ds = [d for d in deals if d.partner == name and d.day.strftime("%Y-%m") == m]
+            ds = [d for d in deals if d.partner == name and d.day.strftime("%Y-%m") == m
+                  and d.product != "Оргвзнос"]
+            ds_money = [d for d in deals if d.partner == name and d.day.strftime("%Y-%m") == m]
             ls = [l for l in leads if l[1] == name and l[0].strftime("%Y-%m") == m]
             vs = [v for v in visits if v.partner == name and v.came and v.day.strftime("%Y-%m") == m]
-            rows.append([name, mode, key, m, len(ds), sum(d.paid or 0 for d in ds), len(ls),
+            rows.append([name, mode, key, m, len(ds), sum(d.paid or 0 for d in ds_money), len(ls),
                          sum(1 for l in ls if l[5]), len(vs)])
     return rows
 
@@ -364,8 +370,9 @@ def calc_values(rep: list, sep: str) -> list[list]:
         a = f"$A{i}"
         rows.append([p.name, p.mode,
                      fx(f'=IF(IFERROR(VLOOKUP({a},Партнёры!$A:$C,3,0),FALSE),"★","")', sep),
-                     fx(f'=COUNTIFS(Сделки!$B:$B,{a},Сделки!$A:$A,">="&{P},Сделки!$A:$A,"<="&{Q})', sep),
-                     fx(f'=SUMIFS(Сделки!$H:$H,Сделки!$B:$B,{a},Сделки!$A:$A,">="&{P},Сделки!$A:$A,"<="&{Q})', sep),
+                     # продажи и деньги — по всем оплатам, где партнёр указан (воронка + касса, без оргвзносов в штуках)
+                     fx(f'=COUNTIFS($M:$M,{a},$L:$L,">="&{P},$L:$L,"<="&{Q},$N:$N,"<>Оргвзнос")', sep),
+                     fx(f'=SUMIFS($O:$O,$M:$M,{a},$L:$L,">="&{P},$L:$L,"<="&{Q})', sep),
                      fx(f'=COUNTIFS(Лиды!$B:$B,{a},Лиды!$A:$A,">="&{P},Лиды!$A:$A,"<="&{Q})', sep),
                      fx(f'=COUNTIFS(Лиды!$B:$B,{a},Лиды!$F:$F,"?*",Лиды!$A:$A,">="&{P},Лиды!$A:$A,"<="&{Q})', sep),
                      fx(f'=COUNTIFS(Посещения!$D:$D,{a},Посещения!$E:$E,TRUE,Посещения!$A:$A,">="&{P},'
