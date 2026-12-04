@@ -148,3 +148,19 @@ def test_sales_from_telegram_export():
                       Product("Книга ЛУ", 5000, aliases=["Создание книги личной уникальности"])])
     normalize_products(cash, prods)
     assert [c.product for c in cash] == ["Пакет ментора", "Книга ЛУ"]
+
+
+def test_conversion_by_buyer_across_cash():
+    from bot.money import Products, money_rows
+    from bot.products import Product
+    prods = Products([Product("Книга ЛУ", 5000, stage="вход"), Product("Пакет ментора", 95000, stage="пакет")])
+    cash = [Cash(date(2026, 11, 2), "Вера", "vera@example.com", amount=5000, partner="Петрова Анна", product="Книга ЛУ"),
+            Cash(date(2026, 11, 20), "Вера К.", "VERA@example.com", amount=95000, partner="Петрова Анна",
+                 product="Пакет ментора"),
+            Cash(date(2026, 11, 3), "Олег", "oleg@example.com", amount=5000, product="Книга ЛУ")]
+    rows = money_rows([], cash, prods)
+    assert rows[0][4:] == ["Ступень", "Дальше купил", "Покупатель"]
+    got = {(r[2], r[6]): (r[4], r[5]) for r in rows[1:]}
+    assert got[("Книга ЛУ", "vera@example.com")] == ("вход", "Пакет ментора · 20.11")
+    assert got[("Книга ЛУ", "oleg@example.com")] == ("вход", "")
+    assert got[("Пакет ментора", "vera@example.com")] == ("пакет", "")

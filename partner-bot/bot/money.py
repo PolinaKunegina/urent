@@ -325,7 +325,7 @@ def month_values(deals: list[Deal], leads: list[list], visits: list[Visit], part
     money — строки money_rows (дата, партнёр, продукт, сумма): деньги из воронки и кассы вместе."""
     rows = [MONTH_HEAD]
     if money is not None:
-        deals = [Deal(r[0], r[1], "", r[2], paid=r[3]) for r in money[1:] if r[1]]
+        deals = [Deal(r[0], r[1], "", r[2], paid=r[3], stage=r[4] if len(r) > 4 else "") for r in money[1:] if r[1]]
     months = sorted({d.day.strftime("%Y-%m") for d in deals} | {l[0].strftime("%Y-%m") for l in leads}
                     | {v.day.strftime("%Y-%m") for v in visits}, reverse=True)
     for m in months:
@@ -344,13 +344,29 @@ def reporting(partners: list) -> list:
     return [p for p in partners if p.mode in REPORTING]
 
 
-def money_rows(deals: list[Deal], cash: list[Cash]) -> list[list]:
-    """Все деньги одним списком для свода по продуктам: сделки + касса, которой нет в сделках.
-    [дата, партнёр, продукт, сумма]. Оплата, найденная и там и там, идёт один раз — через сделку."""
-    rows = [["Дата", "Партнёр", "Продукт", "Пришло, ₽"]]
-    rows += [[d.day, d.partner, d.product, d.paid or 0] for d in deals]
-    rows += [[c.day, c.partner, c.product or c.item, c.amount or 0] for c in cash if c.check != MATCHED]
-    return rows
+def money_rows(deals: list[Deal], cash: list[Cash], products=None) -> list[list]:
+    """Все деньги одним списком для дашборда: сделки + касса, которой нет в сделках. Оплата, найденная
+    и там и там, идёт один раз — через сделку. Колонки: дата, партнёр, продукт, сумма, ступень,
+    «дальше купил» (для входа: пакет того же покупателя позже), покупатель (почта или имя)."""
+    def stage(name):
+        p = products.by_name(name) if products is not None else None
+        return (p.stage if p and p.stage else _guess_stage(name))
+    items = [[d.day, d.partner, d.product, d.paid or 0, d.stage or stage(d.product), "", d.client.strip().lower()]
+             for d in deals]
+    items += [[c.day, c.partner, c.product or c.item, c.amount or 0, stage(c.product or c.item), "",
+               (c.email or c.payer).strip().lower()] for c in cash if c.check != MATCHED]
+    by_buyer: dict[str, list] = {}
+    for r in items:
+        if r[6]:
+            by_buyer.setdefault(r[6], []).append(r)
+    for rs in by_buyer.values():
+        for r in rs:
+            if r[4] == "вход":
+                nxt = [x for x in rs if x[4] == "пакет" and x[0] >= r[0]]
+                if nxt:
+                    x = min(nxt, key=lambda x: x[0])
+                    r[5] = f"{x[2]} · {x[0]:%d.%m}"
+    return [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень", "Дальше купил", "Покупатель"]] + items
 
 
 # ---------- запись в таблицу «Деньги» (бот, каждые 30 минут) ----------

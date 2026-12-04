@@ -34,8 +34,11 @@ def _cell(x, sep: str):
 def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1") -> None:
     sep = sh.sep()
     rows = [[_cell(x, sep) for x in r] for r in rows]
-    end_col = chr(ord("A") + width - 1)
-    sh.clear(f"'{tab}'!A1:{end_col}5000" if start == "A1" else f"'{tab}'!{start}:{end_col}5000")
+    from .workbook import col_letter
+    import re as _re
+    m = _re.match(r"([A-Z]+)(\d+)", start)
+    c0 = sum((ord(ch) - 64) * 26 ** i for i, ch in enumerate(reversed(m[1]))) - 1
+    sh.clear(f"'{tab}'!{start}:{col_letter(c0 + width - 1)}5000")
     if rows:
         sh.put(f"'{tab}'!{start}", rows)
 
@@ -132,11 +135,11 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     _write(sh, "Партнёры", prow, 7)
     marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
-                                                               for p in rep], money_rows(deals, cash)), 9)
+                                                               for p in rep], money_rows(deals, cash, products)), 9)
     sh.batch([_checkbox(tabs_ids[t], c, n) for t, c, n in (("Партнёры", 2, len(prow)), ("Посещения", 4, len(visits) + 1))
               if t in tabs_ids])
     sep = sh.sep()
     _write(sh, "_расчёт", calc_values(rep, sep), 10)
-    _write(sh, "_расчёт", money_rows(deals, cash), 15, start="L1")
+    _write(sh, "_расчёт", money_rows(deals, cash, products), 7, start="L1")
     log.info("«Деньги»: сделок %d, оплат %d, лидов %d, посещений %d", len(deals), len(cash), len(leads), len(visits))
     return warnings
