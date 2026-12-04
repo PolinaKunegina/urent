@@ -116,3 +116,35 @@ def test_sale_notification_and_manual_cash():
     admin = [Cash(date(2026, 12, 1), "Олег", item="Пакет партнёра", amount=120000, number="866", source="админка")]
     assert len(merge_cash(admin, manual)) == 2        # №866 один раз, наличные отдельно
     assert parse_sale_message("просто текст") is None
+
+
+def test_sales_from_telegram_export():
+    from bot.money import Products, normalize_products, parse_sale_messages, sales_to_cash
+    from bot.products import Product
+    text = """[12:58] Забота: 💰 Новая продажа: Пакет партнёра — 95 000 ₽
+Продукт: ** Пакет партнёра
+Сумма: ** 95 000 ₽
+Покупатель: ** Котова Вера
+Почта: ** vera@example.com
+Телефон: ** —
+Партнёр: ** @anya Аня Пе
+Покупка: ** №792 от 03.11.2026 10:57
+[13:00] Забота: Чаты с 03.11 11:00
+Продукт: чужое поле не берём
+\\\\[15:20\\\\] Забота: 💰 Новая продажа: Создание книги личной уникальности с Киром — 5 000 ₽
+Продукт: Создание книги личной уникальности с Киром
+Сумма: 5 000 ₽
+Покупатель: Орлов Пётр
+Покупка: №877 от 03.12.2026 15:15
+повтор: Новая продажа: Пакет партнёра — 95 000 ₽
+Сумма: 95 000 ₽
+Покупка: №792 от 03.11.2026 10:57"""
+    sales = parse_sale_messages(text)
+    assert [(s["number"], s["amount"], s["payer"], s["partner"]) for s in sales] == [
+        ("792", 95000, "Котова Вера", "Аня Пе"), ("877", 5000, "Орлов Пётр", "")]
+    cash = sales_to_cash(sales, DIR, TODAY)
+    assert cash[0].partner == "Петрова Анна" and cash[0].day == date(2026, 11, 3)
+    prods = Products([Product("Пакет ментора", 95000, aliases=["Пакет партнёра"]),
+                      Product("Книга ЛУ", 5000, aliases=["Создание книги личной уникальности"])])
+    normalize_products(cash, prods)
+    assert [c.product for c in cash] == ["Пакет ментора", "Книга ЛУ"]

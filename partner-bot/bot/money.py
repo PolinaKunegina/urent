@@ -475,25 +475,69 @@ SALE_FIELDS = {"продукт": "product", "сумма": "amount", "покуп�
                "партнёр": "partner", "партнер": "partner", "покупка": "purchase"}
 
 
+def _clean_field(v: str) -> str:
+    return re.sub(r"\s+", " ", v.replace("**", "").replace("\\", "")).strip(" *")
+
+
+def parse_sale_messages(text: str) -> list[dict]:
+    """Все уведомления «Новая продажа» в тексте: пересланное сообщение или выгрузка чата Telegram.
+    Поля «Продукт: … / Сумма: … / Покупатель: … / Почта: … / Партнёр: … / Покупка: №N от дд.мм.гггг»."""
+    out, seen = [], set()
+    parts = re.split(r"новая продажа", text or "", flags=re.I)
+    for block in parts[1:]:
+        f = {}
+        for line in block.splitlines()[1:]:
+            line = line.replace("\\", "")
+            if re.match(r"\s*\[\d{1,2}:\d{2}\]|\s*\[edited|\s*===|\s*###|\s*—\s*\d", line):
+                break                                     # следующее сообщение чата
+            m = re.match(r"\s*([А-Яа-яЁё]+)\s*:\s*(.+)", line)
+            if m and m[1].lower() in SALE_FIELDS and SALE_FIELDS[m[1].lower()] not in f:
+                f[SALE_FIELDS[m[1].lower()]] = _clean_field(m[2])
+        m = re.search(r"№\s*(\d+)(?:\s+от\s+(\d{1,2}\.\d{1,2}\.\d{2,4}))?", f.get("purchase", ""))
+        if not m or not f.get("amount") or m[1] in seen:
+            continue
+        seen.add(m[1])
+        partner = re.sub(r"@\S+\s*", "", f.get("partner", "")).strip()
+        email = f.get("email", "")
+        out.append({"date": m[2] or "", "payer": f.get("payer", ""),
+                    "email": "" if email in ("—", "-") else email, "product": f.get("product", ""),
+                    "amount": _num(f["amount"]), "number": m[1], "partner": "" if partner in ("—", "-") else partner})
+    return out
+
+
 def parse_sale_message(text: str) -> dict | None:
-    """Уведомление «Новая продажа» из админки (переслано боту) → строка для «Кассы вручную»."""
+    """Одно пересланное уведомление → строка для «Кассы вручную»."""
     if "новая продажа" not in (text or "").lower():
         return None
-    f = {}
-    for line in text.splitlines():
-        m = re.match(r"\s*([А-Яа-яЁё]+)\s*:\s*(.+)", line)
-        if m and m[1].lower() in SALE_FIELDS:
-            f[SALE_FIELDS[m[1].lower()]] = m[2].strip()
-    m = re.search(r"№\s*(\d+)(?:\s+от\s+(\d{1,2}\.\d{1,2}\.\d{2,4}))?", f.get("purchase", ""))
-    if not m or not f.get("amount"):
-        return None
-    partner = f.get("partner", "")
-    partner = re.sub(r"@\S+\s*", "", partner).strip() or partner
-    email = f.get("email", "")
-    return {"date": m[2] or "", "payer": f.get("payer", ""), "email": "" if email in ("—", "-") else email,
-            "product": f.get("product", ""), "amount": _num(f["amount"]), "number": m[1], "partner": partner}
+    sales = parse_sale_messages(text)
+    return sales[0] if sales else None
+
+
+def sales_to_cash(sales: list[dict], directory, today: date) -> list[Cash]:
+    out = []
+    for x in sales:
+        day = _day(x["date"], today)
+        if not day or not x["amount"]:
+            continue
+        partner = directory.resolve(x["partner"])[0] if x["partner"] and directory is not None else x["partner"]
+        out.append(Cash(day, x["payer"] or x["email"], x["email"].lower(), x["product"], x["amount"], x["amount"], 0,
+                        "оплачена", x["number"], "" if partner.startswith("Без партнёра") else partner,
+                        "уведомления о продажах", product=x["product"]))
+    return out
 
 
 def sale_row(sale: dict) -> list:
     return [sale["date"], sale["payer"], sale["email"], sale["product"], sale["amount"], "", sale["number"],
             sale["partner"], "из уведомления «Новая продажа»"]
+
+
+def normalize_products(cash: list[Cash], products) -> None:
+    """Названия из админки и уведомлений → продукты справочника: «Пакет партнёра» → «Пакет ментора».
+    Совпадение по началу названия: «Создание книги… с Киром» тоже книга."""
+    rules = sorted(((a.lower(), p.name) for p in products.rows for a in [p.name, *(p.aliases or [])]),
+                   key=lambda r: -len(r[0]))
+    for c in cash:
+        name = (c.product or "").strip().lower()
+        hit = next((n for a, n in rules if name == a or name.startswith(a)), None)
+        if hit:
+            c.product = hit

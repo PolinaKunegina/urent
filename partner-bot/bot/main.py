@@ -99,7 +99,7 @@ def _today(cfg: Config):
 
 
 SETTINGS_TAB = "_настройки"
-_SHEET_KEYS = ("tracker_sheet", "plan_sheet", "money_sheet", "products", "money_skip", "sovetnik_folder")
+_SHEET_KEYS = ("tracker_sheet", "plan_sheet", "money_sheet", "products", "money_skip", "sovetnik_folder", "sales_docs")
 
 
 def _sheet_settings(ctx) -> dict:
@@ -119,7 +119,10 @@ def _sheet_settings(ctx) -> dict:
         for r in rows:
             if len(r) >= 2 and str(r[0]).strip() in _SHEET_KEYS and str(r[1]).strip():
                 k, v = str(r[0]).strip(), str(r[1]).strip()
-                out[k] = v if k in ("products", "money_skip") else (_drive_id_from(v) or v)
+                if k == "sales_docs":                 # несколько ссылок через запятую или пробел
+                    out[k] = ",".join(i for i in (_drive_id_from(x) for x in re.split(r"[,\s]+", v)) if i)
+                else:
+                    out[k] = v if k in ("products", "money_skip") else (_drive_id_from(v) or v)
     except Exception:
         log.debug("Лист «_настройки» не прочитан", exc_info=True)
     ctx.application.bot_data["sheet_settings"] = (time.time(), out)
@@ -699,7 +702,8 @@ async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             session = google_session(cfg.service_account_file)
             for w in await asyncio.to_thread(run, session, store, net, money,
                                              _setting(ctx, "tracker_sheet") or "", admin, skip,
-                                             _setting(ctx, "plan_sheet") or ""):
+                                             _setting(ctx, "plan_sheet") or "",
+                                             [x for x in (_setting(ctx, "sales_docs") or "").split(",") if x]):
                 log.warning(w)
         except Exception:
             log.exception("«Деньги»: не удалось обновить")

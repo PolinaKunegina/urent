@@ -40,8 +40,17 @@ def _write(sh: Sheet, tab: str, rows: list[list], width: int, start: str = "A1")
         sh.put(f"'{tab}'!{start}", rows)
 
 
+def read_doc_text(session, doc_id: str) -> str:
+    """Google Doc целиком текстом (выгрузка чатов Telegram)."""
+    r = session.get(f"https://www.googleapis.com/drive/v3/files/{doc_id}/export",
+                    params={"mimeType": "text/plain"}, timeout=120)
+    r.raise_for_status()
+    r.encoding = "utf-8"
+    return r.text
+
+
 def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, skip_tabs: set | None = None,
-        plan_id: str = "") -> list[str]:
+        plan_id: str = "", sales_docs: list | None = None) -> list[str]:
     warnings = []
     main = next((b for b in net.books if not b.sandbox), None)
     if main is None or not money_id:
@@ -85,8 +94,17 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
                                   "fields": "userEnteredFormat.textFormat.bold"}}])
         tabs_ids[MANUAL_CASH_TAB] = gid
     manual = parse_manual_cash(sh.get_values(f"'{MANUAL_CASH_TAB}'!A1:I2000"), d, today)
+    notified = []
+    for doc in sales_docs or []:                    # уведомления «Новая продажа» из выгрузок Telegram
+        try:
+            from .money import parse_sale_messages, sales_to_cash
+            notified += sales_to_cash(parse_sale_messages(read_doc_text(session, doc)), d, today)
+        except Exception as exc:
+            warnings.append(f"Выгрузка чата с продажами не прочитана ({exc.__class__.__name__}): дайте боту доступ")
     admin_part = [c for c in cash if c.source == "админка"]
-    cash = merge_cash(admin_part, manual, [c for c in cash if c.source != "админка"])
+    cash = merge_cash(admin_part, manual, notified, [c for c in cash if c.source != "админка"])
+    from .money import normalize_products
+    normalize_products(cash, products)
 
     deals = funnel_deals(tabs, modes, products, today, store.purchases())
     mark_later(deals)
