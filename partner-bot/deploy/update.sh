@@ -32,12 +32,24 @@ done
 echo "${via:-fail} $(date '+%d.%m.%Y %H:%M')" > "$DATA/deploy_status"
 [ -n "$via" ] || { echo "Не удалось получить обновления из GitHub"; exit 1; }
 
-if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$BRANCH")" ] || [ "${FORCE:-}" = 1 ]; then
+# Какая версия реально запущена — помним отдельно: если сборка сорвалась (например, кончилось место),
+# код уже обновлён, но бот старый. Тогда следующий запуск соберёт заново, а не решит, что всё готово.
+TARGET=$(git rev-parse "origin/$BRANCH")
+DEPLOYED=$(cat "$DATA/deployed_commit" 2>/dev/null || true)
+if [ "$(git rev-parse HEAD)" != "$TARGET" ] || [ "$DEPLOYED" != "$TARGET" ] || [ "${FORCE:-}" = 1 ]; then
   git reset -q --hard "origin/$BRANCH"     # .env, data/ и secrets/ не в git — их не трогает
   cd partner-bot
-  docker compose up -d --build
-  docker image prune -f >/dev/null
-  echo "Бот обновлён до $(git rev-parse --short HEAD)"
+  docker image prune -f >/dev/null 2>&1 || true          # место под новую сборку
+  docker builder prune -af >/dev/null 2>&1 || true
+  if docker compose up -d --build > "$DATA/deploy_log" 2>&1; then
+    git rev-parse HEAD > "$DATA/deployed_commit"
+    docker image prune -f >/dev/null 2>&1 || true
+    echo "Бот обновлён до $(git rev-parse --short HEAD)"
+  else
+    echo "сборка не прошла $(date '+%d.%m.%Y %H:%M')" >> "$DATA/deploy_status"
+    tail -5 "$DATA/deploy_log"
+    exit 1
+  fi
 else
   cd partner-bot && docker compose up -d >/dev/null   # на случай, если контейнер остановился
 fi

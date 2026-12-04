@@ -370,6 +370,7 @@ async def cmd_deploykey(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         except OSError:
             return ""
     key, status = read("deploy_key.pub"), read("deploy_status")
+    deployed, log_tail = read("deployed_commit")[:7], read("deploy_log").splitlines()[-3:]
     if not key:
         await update.effective_message.reply_text(
             "Ключ сервера ещё не создан. Он появится в течение 5 минут после обновления — повторите /deploykey.")
@@ -383,7 +384,9 @@ async def cmd_deploykey(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "1. GitHub → репозиторий urent → Settings → Deploy keys → Add deploy key.\n"
         "2. Title: сервер бота. Key: всё, что ниже, целиком. Галочку «Allow write access» не ставить.\n"
         "3. Add key. Через 5 минут проверьте /deploykey — должна быть зелёная галочка.\n\n"
-        f"{key}\n\n{state}" + (f"\nПоследняя проверка: {status.split(' ', 1)[1]}" if " " in status else ""))
+        f"{key}\n\n{state}" + (f"\nПоследняя проверка: {status.splitlines()[0].split(' ', 1)[1]}" if " " in status else "")
+        + (f"\nЗапущена версия: {deployed}" if deployed else "")
+        + ("\n⚠ " + status.splitlines()[-1] + "\n" + "\n".join(log_tail) if "сборка не прошла" in status else ""))
 
 
 async def cmd_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
