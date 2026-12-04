@@ -219,7 +219,9 @@ def _guess_stage(product: str) -> str:
         return "оргвзнос"
     if "подписк" in p or "продлен" in p:
         return "подписка"
-    return "вход"
+    if re.search(r"книг|трек|маленький продукт", p):
+        return "вход"                      # вход в воронку: книга, трек — от них считаем конверсию в пакет
+    return ""
 
 
 def mark_later(deals: list[Deal]) -> None:
