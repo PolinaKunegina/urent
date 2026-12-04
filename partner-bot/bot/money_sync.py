@@ -57,7 +57,7 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
         return warnings
     today = net.today
     sh = Sheet(session, money_id)
-    products = Products(parse_products(sh.get_values(f"'{PRODUCTS_TAB}'!A1:G200")))
+    products = Products(parse_products(sh.get_values(f"'{PRODUCTS_TAB}'!A1:H200")))
     d = main.directory
     modes = {p.name: p.mode for p in d.partners}
     links = {n: f"https://docs.google.com/spreadsheets/d/{main.sheet_id}/edit#gid={g}" for n, g in main.gids.items()}
