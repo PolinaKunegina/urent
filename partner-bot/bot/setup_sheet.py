@@ -543,9 +543,17 @@ FILTER_VIEW = "Без отказов"
 WORK_VIEW = "В работе"        # без отказов и без тех, у кого в истории ещё нет ни одного касания
 
 
-def filter_view_request(tab, gid: int, title: str = FILTER_VIEW) -> dict | None:
+def _work_formula(tab, first: int, sep: str) -> str:
+    """Строка видна, если она пустая (туда вписывают нового клиента) или в ней есть 1-е касание."""
+    from .workbook import COL_NAME, FIRST_ROW, col_letter
+    b, p = col_letter(COL_NAME), col_letter(first)
+    return f'=OR(${b}{FIRST_ROW}=""{sep}${p}{FIRST_ROW}<>"")'
+
+
+def filter_view_request(tab, gid: int, title: str = FILTER_VIEW, sep: str = ",") -> dict | None:
     """Готовые режимы фильтрации. «Без отказов» скрывает клиентов со статусом «Отказ…»;
-    «В работе» — ещё и тех, с кем не было ни одного касания (пустая «Дата 1-го касания»).
+    «В работе» — ещё и тех, с кем не было ни одного касания (пустая «Дата 1-го касания»),
+    но пустые строки оставляет: в них вписывают новых клиентов, не выходя из режима.
     Обычный фильтр партнёр поставить не может — заголовки защищены; режим фильтрации
     видит только тот, кто его включил, и чужой взгляд на вкладку не меняет."""
     from .workbook import CLIENT_ROWS, HEADER_ROW
@@ -558,7 +566,8 @@ def filter_view_request(tab, gid: int, title: str = FILTER_VIEW) -> dict | None:
         first = min(tab.touch_cols, key=lambda t: t[0])[1] if tab.touch_cols else None
         if first is None:
             return None
-        specs.append({"columnIndex": first, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}})
+        specs.append({"columnIndex": first, "filterCriteria": {"condition": {
+            "type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": _work_formula(tab, first, sep)}]}}})
         last = max(last, first)
     return {"addFilterView": {"filter": {
         "title": title,
@@ -567,15 +576,39 @@ def filter_view_request(tab, gid: int, title: str = FILTER_VIEW) -> dict | None:
         "filterSpecs": specs}}}
 
 
+def filter_view_upgrades(tab, gid: int, views: list[dict], sep: str) -> list[dict]:
+    """Старый «В работе» (NOT_BLANK по 1-му касанию) прятал и пустые строки — меняем условие на новое."""
+    want = filter_view_request(tab, gid, WORK_VIEW, sep)
+    if not want:
+        return []
+    specs = want["addFilterView"]["filter"]["filterSpecs"]
+    out = []
+    for v in views:
+        if v.get("title") != WORK_VIEW:
+            continue
+        types = [(s.get("filterCriteria") or {}).get("condition", {}).get("type") for s in v.get("filterSpecs", [])]
+        if "CUSTOM_FORMULA" not in types:
+            out.append({"updateFilterView": {"filter": {"filterViewId": v["filterViewId"], "filterSpecs": specs},
+                                             "fields": "filterSpecs"}})
+    return out
+
+
 def ensure_filter_views(sh: Sheet, tabs: list, gids: dict) -> int:
     """На каждой вкладке партнёра есть режимы «Без отказов» и «В работе» (и у новых вкладок тоже)."""
-    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,filterViews.title)"}, timeout=30)
+    r = sh.s.get(f"{API}/{sh.id}", params={
+        "fields": "sheets(properties.sheetId,filterViews(filterViewId,title,filterSpecs))"}, timeout=30)
     r.raise_for_status()
-    have = {x["properties"]["sheetId"]: {v.get("title") for v in x.get("filterViews", [])}
-            for x in r.json().get("sheets", [])}
-    reqs = [q for t in tabs if (gid := gids.get(t.name)) is not None
-            for title in (FILTER_VIEW, WORK_VIEW) if title not in have.get(gid, set())
-            and (q := filter_view_request(t, gid, title))]
+    views = {x["properties"]["sheetId"]: x.get("filterViews", []) for x in r.json().get("sheets", [])}
+    sep = sh.sep()
+    reqs = []
+    for t in tabs:
+        gid = gids.get(t.name)
+        if gid is None:
+            continue
+        have = {v.get("title") for v in views.get(gid, [])}
+        reqs += [q for title in (FILTER_VIEW, WORK_VIEW)
+                 if title not in have and (q := filter_view_request(t, gid, title, sep))]
+        reqs += filter_view_upgrades(t, gid, views.get(gid, []), sep)
     sh.batch(reqs)
     return len(reqs)
 

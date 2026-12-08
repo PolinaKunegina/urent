@@ -264,4 +264,21 @@ def test_work_view_hides_refusals_and_untouched():
     first = min(t.touch_cols, key=lambda x: x[0])[1]
     assert f["title"] == WORK_VIEW and f["range"]["endColumnIndex"] > first
     assert [s["columnIndex"] for s in f["filterSpecs"]] == [t.status_col, first]
-    assert f["filterSpecs"][1]["filterCriteria"]["condition"]["type"] == "NOT_BLANK"
+    cond = f["filterSpecs"][1]["filterCriteria"]["condition"]
+    assert cond["type"] == "CUSTOM_FORMULA"
+    from bot.workbook import col_letter
+    assert cond["values"][0]["userEnteredValue"] == f'=OR($B5="",${col_letter(first)}5<>"")'   # пустые строки видны
+    ru = filter_view_request(t, 9, WORK_VIEW, ";")["addFilterView"]["filter"]["filterSpecs"][1]
+    assert ";" in ru["filterCriteria"]["condition"]["values"][0]["userEnteredValue"]
+
+
+def test_old_work_view_is_upgraded():
+    from bot.setup_sheet import WORK_VIEW, filter_view_upgrades
+    t = tab_with_events(clients=[{"name": "Котова Вера", "status": "Новый контакт"}])
+    old = [{"filterViewId": 5, "title": WORK_VIEW, "filterSpecs": [
+        {"columnIndex": 8, "filterCriteria": {"condition": {"type": "TEXT_NOT_CONTAINS"}}},
+        {"columnIndex": 15, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}}]}]
+    up = filter_view_upgrades(t, 9, old, ";")
+    assert len(up) == 1 and up[0]["updateFilterView"]["filter"]["filterViewId"] == 5
+    new = [{"filterViewId": 5, "title": WORK_VIEW, "filterSpecs": up[0]["updateFilterView"]["filter"]["filterSpecs"]}]
+    assert filter_view_upgrades(t, 9, new, ";") == []
