@@ -540,32 +540,42 @@ def ensure_event_status(sh: Sheet, tabs: list, gids: dict) -> int:
 
 
 FILTER_VIEW = "Без отказов"
+WORK_VIEW = "В работе"        # без отказов и без тех, у кого в истории ещё нет ни одного касания
 
 
-def filter_view_request(tab, gid: int) -> dict | None:
-    """Готовый режим фильтрации «Без отказов»: скрывает клиентов со статусом «Отказ…».
+def filter_view_request(tab, gid: int, title: str = FILTER_VIEW) -> dict | None:
+    """Готовые режимы фильтрации. «Без отказов» скрывает клиентов со статусом «Отказ…»;
+    «В работе» — ещё и тех, с кем не было ни одного касания (пустая «Дата 1-го касания»).
     Обычный фильтр партнёр поставить не может — заголовки защищены; режим фильтрации
     видит только тот, кто его включил, и чужой взгляд на вкладку не меняет."""
     from .workbook import CLIENT_ROWS, HEADER_ROW
     if tab.status_col is None:
         return None
-    last = max(c for c in (tab.status_col, tab.desc_col) if c is not None)
+    specs = [{"columnIndex": tab.status_col, "filterCriteria": {"condition": {
+        "type": "TEXT_NOT_CONTAINS", "values": [{"userEnteredValue": "отказ"}]}}}]
+    last = max(c for c in (tab.status_col, tab.desc_col, tab.purchases_col) if c is not None)
+    if title == WORK_VIEW:
+        first = min(tab.touch_cols, key=lambda t: t[0])[1] if tab.touch_cols else None
+        if first is None:
+            return None
+        specs.append({"columnIndex": first, "filterCriteria": {"condition": {"type": "NOT_BLANK"}}})
+        last = max(last, first)
     return {"addFilterView": {"filter": {
-        "title": FILTER_VIEW,
+        "title": title,
         "range": {"sheetId": gid, "startRowIndex": HEADER_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
                   "startColumnIndex": 0, "endColumnIndex": last + 1},
-        "filterSpecs": [{"columnIndex": tab.status_col, "filterCriteria": {"condition": {
-            "type": "TEXT_NOT_CONTAINS", "values": [{"userEnteredValue": "отказ"}]}}}]}}}
+        "filterSpecs": specs}}}
 
 
 def ensure_filter_views(sh: Sheet, tabs: list, gids: dict) -> int:
-    """На каждой вкладке партнёра есть режим фильтрации «Без отказов» (и у новых вкладок тоже)."""
+    """На каждой вкладке партнёра есть режимы «Без отказов» и «В работе» (и у новых вкладок тоже)."""
     r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,filterViews.title)"}, timeout=30)
     r.raise_for_status()
-    has = {x["properties"]["sheetId"] for x in r.json().get("sheets", [])
-           if any(v.get("title") == FILTER_VIEW for v in x.get("filterViews", []))}
-    reqs = [q for t in tabs if (gid := gids.get(t.name)) is not None and gid not in has
-            and (q := filter_view_request(t, gid))]
+    have = {x["properties"]["sheetId"]: {v.get("title") for v in x.get("filterViews", [])}
+            for x in r.json().get("sheets", [])}
+    reqs = [q for t in tabs if (gid := gids.get(t.name)) is not None
+            for title in (FILTER_VIEW, WORK_VIEW) if title not in have.get(gid, set())
+            and (q := filter_view_request(t, gid, title))]
     sh.batch(reqs)
     return len(reqs)
 

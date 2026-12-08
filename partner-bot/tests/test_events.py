@@ -255,3 +255,13 @@ def test_filter_view_hides_refusals():
     assert spec["columnIndex"] == t.status_col == 8
     assert spec["filterCriteria"]["condition"]["values"][0]["userEnteredValue"] == "отказ"
     assert f["range"]["endColumnIndex"] > t.status_col
+
+
+def test_work_view_hides_refusals_and_untouched():
+    from bot.setup_sheet import WORK_VIEW, filter_view_request
+    t = tab_with_events(clients=[{"name": "Котова Вера", "status": "Новый контакт"}])
+    f = filter_view_request(t, 9, WORK_VIEW)["addFilterView"]["filter"]
+    first = min(t.touch_cols, key=lambda x: x[0])[1]
+    assert f["title"] == WORK_VIEW and f["range"]["endColumnIndex"] > first
+    assert [s["columnIndex"] for s in f["filterSpecs"]] == [t.status_col, first]
+    assert f["filterSpecs"][1]["filterCriteria"]["condition"]["type"] == "NOT_BLANK"
