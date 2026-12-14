@@ -126,21 +126,31 @@ def write_report(sh: Sheet, summary: list[list], people: list[list], stamp: str,
 # ---------- источники для сверки ----------
 
 def read_tracker(session, tracker_id: str) -> list[list]:
-    """Лист «Мероприятие оплаты» из «Трекера комьюнити» (бот должен быть читателем таблицы)."""
+    """Посещения и оргвзносы из «Трекера комьюнити» (бот должен быть читателем таблицы).
+    С 04.12 это «Реестр оплат» на листе «Мероприятия …»; до того — лист «Мероприятие оплаты».
+    Новый реестр приводим к строкам старого листа, чтобы дальше всё считалось одинаково."""
     from urllib.parse import quote
-    r = session.get(f"{API}/{tracker_id}", params={"fields": "sheets.properties.title"}, timeout=30)
+    from .events import tracker_registry_rows
+    r = session.get(f"{API}/{tracker_id}", params={"fields": "sheets.properties(title,hidden)"}, timeout=30)
     r.raise_for_status()
-    title = next((s["properties"]["title"] for s in r.json()["sheets"]
-                  if s["properties"]["title"].strip().lower().startswith("мероприятие")), None)
-    if not title:
-        return []
-    r = session.get(f"{API}/{tracker_id}/values/{quote(repr_range(title))}", timeout=30)
-    r.raise_for_status()
-    return r.json().get("values", [])
+    sheets = [s["properties"] for s in r.json()["sheets"]
+              if s["properties"]["title"].strip().lower().startswith("мероприят")]
+    sheets.sort(key=lambda p: (bool(p.get("hidden")), p["title"].strip().lower().startswith("мероприятие")))
+    old = None
+    for p in sheets:
+        r = session.get(f"{API}/{tracker_id}/values/{quote(repr_range(p['title']))}", timeout=30)
+        r.raise_for_status()
+        values = r.json().get("values", [])
+        rows = tracker_registry_rows(values)
+        if rows is not None and len(rows) > 1:
+            return rows
+        if old is None and p["title"].strip().lower().startswith("мероприятие"):
+            old = values
+    return old or []
 
 
 def repr_range(title: str) -> str:
-    return "'" + title.replace("'", "''") + "'!A1:J3000"
+    return "'" + title.replace("'", "''") + "'!A1:L3000"
 
 
 def read_sovetnik_export(session, folder_id: str) -> list[list] | None:

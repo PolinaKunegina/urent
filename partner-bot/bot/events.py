@@ -433,6 +433,54 @@ def report_rules(gid: int) -> list[dict]:
 
 # ---------- трекер и выгрузка Советника ----------
 
+def _hkey(h) -> str:
+    return re.sub(r"[^а-яёa-z№]", "", str(h or "").lower())
+
+
+def tracker_registry_rows(values: list[list]) -> list[list] | None:
+    """Лист трекера нового вида («Мероприятия 04.12»): сверху таблица встреч (Дата | Встреча | … |
+    Название в счетах аренды), ниже «Реестр оплат» (Дата | Участник | Статус | Оплачено | Из них баллами |
+    Долг | Формат | № покупки | Когда оплачено | Комментарий). Переводим реестр в строки старого листа
+    «Мероприятие оплаты»: A дата, B встреча, C участник, D статус, E комментарий, F оплачено,
+    G № покупки, H когда оплачено, I баллами, J формат. None — реестра на листе нет."""
+    titles, head_i, cols = {}, None, {}
+    for i, r in enumerate(values):
+        keys = [_hkey(c) for c in r]
+        if keys and keys[0] == "дата" and "участник" in keys and "статус" in keys:
+            head_i, cols = i, {k: j for j, k in enumerate(keys) if k}
+            break
+        if keys and keys[0] == "дата" and "встреча" in keys:
+            c_meet = keys.index("встреча")
+            c_bill = next((j for j, k in enumerate(keys) if k.startswith("названиевсчетах")), None)
+            for rr in values[i + 1:]:
+                d = str(rr[0]).strip() if rr else ""
+                if not re.match(r"\d{1,2}\.\d{1,2}", d):
+                    if not d:
+                        continue
+                    break
+                bill = str(rr[c_bill]).strip() if c_bill is not None and c_bill < len(rr) else ""
+                meet = str(rr[c_meet]).strip() if c_meet < len(rr) else ""
+                titles.setdefault(d, bill or meet)
+    if head_i is None:
+        return None
+
+    def col(*names):
+        return next((cols[k] for k in cols for n in names if k.startswith(n)), None)
+    c = {"date": 0, "who": col("участник"), "status": col("статус"), "paid": col("оплачено"),
+         "bonus": col("изнихбалл", "баллами"), "fmt": col("формат"), "num": col("№покупки", "№"),
+         "when": col("когдаоплач"), "note": col("комментар")}
+    out = [["Дата", "Мероприятие", "Участник", "Статус", "Комментарий", "Оплачено", "№ покупки",
+            "Оплачено, МСК", "Из них баллами", "Формат"]]
+    for r in values[head_i + 1:]:
+        get = lambda k: (str(r[c[k]]).strip() if c[k] is not None and c[k] < len(r) and r[c[k]] is not None else "")
+        d = get("date")
+        if not re.match(r"\d{1,2}\.\d{1,2}", d) or not get("who"):
+            continue
+        out.append([d, titles.get(d, ""), get("who"), get("status"), get("note"), get("paid"), get("num"),
+                    get("when"), get("bonus"), get("fmt")])
+    return out
+
+
 def parse_tracker(values: list[list], partner_names: list[str], today: date) -> Tracker:
     """Лист «Мероприятие оплаты »: A дата «12.11», C участник, J формат (офлайн/онлайн/не был).
     Считаем новичков: не партнёры и не команда. Гость «Имя (гость Партнёра)» — тоже новичок."""
