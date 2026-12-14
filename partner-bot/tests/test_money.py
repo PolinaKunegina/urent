@@ -194,3 +194,30 @@ def test_tracker_registry_new_layout():
                        "1 500", "906", "09.12 20:28", "0", "офлайн"]
     assert rows[4][1] == "Продуктовая встреча, psy.place" and rows[4][9] == "офлайн"
     assert tracker_registry_rows([["Дата мероприятия", "Мероприятие", "Участник"], ["3.12", "x", "y"]]) is None
+
+
+def test_admin_cash_takes_referrer_from_network():
+    """В списке оплат реферера нет — бот спрашивает сеть покупателя; не партнёр — не в зачёт."""
+    from datetime import date
+    from bot import admin_api
+
+    class FakeAdmin:
+        calls = 0
+
+        def purchases(self):
+            base = {"paidAt": "2026-12-10T10:00:00Z", "paymentStatus": "paid", "price": "5000", "bonusSpent": "0",
+                    "product": {"title": "Книга"}}
+            return [{**base, "numberLabel": "№914", "client": {"name": "Ольга", "email": "olga@x.ru"}},
+                    {**base, "numberLabel": "№915", "client": {"name": "Иван", "email": "ivan@x.ru"}},
+                    {**base, "numberLabel": "№916", "client": {"name": "Ольга", "email": "olga@x.ru"}}]
+
+        def referrer(self, email):
+            FakeAdmin.calls += 1
+            return {"name": "Петрова Анна"} if email == "olga@x.ru" else {"name": "Случайный Клиент"}
+
+    admin_api._REF_CACHE.clear()
+    got = {c.number: c.partner for c in admin_api.admin_cash(FakeAdmin(), DIR, today=date(2026, 12, 14))}
+    assert got == {"914": "Петрова Анна", "915": "", "916": "Петрова Анна"}
+    assert FakeAdmin.calls == 2                     # одна почта — один запрос
+    admin_api.admin_cash(FakeAdmin(), DIR, today=date(2026, 12, 14))
+    assert FakeAdmin.calls == 2                     # повтор — из кэша

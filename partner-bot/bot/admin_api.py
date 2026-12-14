@@ -4,6 +4,7 @@
 передаёт командой /setadmin в личке бота, бот хранит их у себя на сервере и сразу удаляет сообщение.
 Вход: POST /api/auth/login {email, password} → accessToken + refreshToken; дальше Bearer.
 Оплаты: GET /api/purchases?page=N&per=200 → {items, total}.
+Кто пригласил покупателя, в списке оплат нет: берём из сети — GET /api/network?email=… → {referrer: {name, email}}.
 """
 from __future__ import annotations
 
@@ -73,6 +74,42 @@ class Admin:
             page += 1
 
 
+    def referrer(self, email: str) -> dict | None:
+        """Кто пригласил человека (его «апline» в сети админки). None — никто или не узнали."""
+        res = self.get("/network", email=email)
+        if not (isinstance(res, dict) and "referrer" in res):
+            res = self.get("/network-graph", email=email)          # дерево сети: {root, referrer}
+        ref = res.get("referrer") if isinstance(res, dict) else None
+        return ref if isinstance(ref, dict) and (ref.get("name") or ref.get("email")) else None
+
+
+_REF_CACHE: dict[str, tuple[dict | None, datetime]] = {}
+REF_TTL = timedelta(hours=12)
+REF_DAYS = 120                          # реферера ищем только у свежих оплат — старые уже посчитаны
+
+
+def lookup_referrers(admin: "Admin", emails: set[str], now: datetime | None = None) -> dict[str, dict | None]:
+    """Рефереры по почтам покупателей, с кэшем на 12 часов. Нет прав на сеть — пусто, без ошибки."""
+    now = now or datetime.now(MSK)
+    out = {}
+    for e in sorted(emails):
+        hit = _REF_CACHE.get(e)
+        if hit and now - hit[1] < REF_TTL:
+            out[e] = hit[0]
+            continue
+        try:
+            ref = admin.referrer(e)
+        except AdminError:
+            log.warning("Админка: нет прав на сеть, рефереров не узнать")
+            break
+        except Exception:
+            log.exception("Админка: реферер %s не получен", e)
+            continue
+        _REF_CACHE[e] = (ref, now)
+        out[e] = ref
+    return out
+
+
 def _money(x) -> float:
     try:
         return float(str(x).replace(" ", "").replace(",", ".")) if x not in (None, "") else 0.0
@@ -113,15 +150,33 @@ def purchase_to_cash(item: dict, directory=None) -> Cash | None:
     pname, pemail = _person(item.get("partner") or item.get("referrer"))
     if directory is not None and (pname or pemail):
         hit = next((p for p in directory.partners if pemail and pemail in [e.lower() for e in p.emails]), None)
-        partner = hit.name if hit else directory.resolve(pname)[0] if pname else ""
+        if hit:
+            partner = hit.name
+        elif pname:
+            got, known = directory.resolve(pname)
+            partner = got if known else ""          # пригласил не партнёр (клиент клиента) — не в зачёт партнёрам
+    elif pname:
+        partner = pname
     number = str(item.get("numberLabel") or item.get("number") or item.get("id") or "")
     return Cash(day, name or email or "без аккаунта", email, title, price - refund, price - refund - points, points,
                 STATUS.get(status, status), number.lstrip("№"), partner, "админка", product=title)
 
 
-def admin_cash(admin: Admin, directory=None, since: date | None = None) -> list[Cash]:
+def admin_cash(admin: Admin, directory=None, since: date | None = None, today: date | None = None) -> list[Cash]:
+    items = admin.purchases()
+    today = today or datetime.now(MSK).date()
+    need = set()
+    for it in items:
+        day = _when(it.get("paidAt"))
+        _, email = _person(it.get("client"))
+        if day and today - day <= timedelta(days=REF_DAYS) and email and not (it.get("partner") or it.get("referrer")):
+            need.add(email)
+    refs = lookup_referrers(admin, need) if need else {}
     out = []
-    for it in admin.purchases():
+    for it in items:
+        _, email = _person(it.get("client"))
+        if refs.get(email) and not (it.get("partner") or it.get("referrer")):
+            it = {**it, "referrer": refs[email]}
         c = purchase_to_cash(it, directory)
         if c and (since is None or c.day >= since):
             out.append(c)
