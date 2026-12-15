@@ -37,44 +37,46 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("partner-bot")
 
 GUIDE = (
-    "<b>Как вести свою CRM</b> 🌿\n\n"
-    "Таблица — это твоя личная система ведения клиентов. Не отчёт, а инструмент "
-    "для тебя: от первой встречи до решения обычно проходит около пяти касаний, и если между ними "
-    "долгая пауза, человек остывает. Таблица помогает никого не потерять.\n\n"
-    "<b>Слева — клиенты.</b> Главное — «Следующий шаг»: что и когда ты делаешь дальше с этим "
-    "человеком (дату выбирай в календаре двойным кликом), рядом — сколько минут он займёт и этап: "
-    "привлечение, прогрев или закрытие. Шаг сразу копируется в историю касаний, "
-    "касание прошло — просто впиши новый шаг. Красным горит тот, у кого шага нет в ближайшие 7 дней.\n\n"
-    "<b>Справа — день по часам</b> (ссылка «→ к моим часам» вверху). Факт таблица считает сама из минут "
-    "у клиентов, тебе остаётся план на завтра (голубая строка) и пара слов, что сделал(а) сегодня.\n\n"
-    "<b>Вечерний ритуал до 18:30:</b> у всех клиентов есть следующий шаг с датой, отмечены сегодняшние касания и продажи. "
-    "Колонки времени (часы по этапам) ведут те, кто привык, для новичков они не обязательны.\n\n"
-    "<b>Отчётная неделя: с субботы по пятницу (Сб-Пт).</b> В пятницу до 18:00 дозаполни таблицу, в 18:00 бот пришлёт "
-    "готовый отчёт для чата «План/факт» и кнопку для плана на новую неделю (/plan).\n\n"
-    "Подробно на листе «Инструкция» в таблице. Твоя сводка: /mine, план на неделю: /plan."
+    "<b>Как устроена твоя личная CRM</b>\n\n"
+    "Таблица создана как опора для твоей работы, а не ради формальной отчётности. От первого знакомства "
+    "до решения человеку обычно нужно около пяти касаний в течение 2 недель: система помогает никого не упустить.\n\n"
+    "<b>1. Главное в каждой строке: колонка «Следующий шаг: дата».</b>\n"
+    "Выбирай дату двойным кликом в календаре, рядом пиши конкретное действие. Каждый новый шаг "
+    "автоматически сохраняется в историю касаний.\n\n"
+    "<b>2. Что подсказывают цвета:</b>\n"
+    "- Красный: у контакта не задан следующий шаг или дата уже прошла (пора вернуться).\n"
+    "- Фиолетовый: шаг отодвинут дальше чем на 14 дней (сигнал для тебя и наставника, стоит ли сдвинуть встречу ближе).\n"
+    "- Серый: статус «Лид на паузе» с датой возврата впереди.\n\n"
+    "<b>3. Время по этапам (колонки справа):</b>\n"
+    "Если тебе удобно отслеживать, сколько времени уходит на привлечение, прогрев и закрытие, вписывай "
+    "минуты в шаге. Для новичков и в базовом ритме это по желанию.\n\n"
+    "<b>4. Недельный цикл (суббота - пятница):</b>\n"
+    "Каждый вечер в 18:30 я присылаю короткий срез дня и ссылки на строки, которые ждут внимания. "
+    "В пятницу до 18:00 обнови таблицу, и я сразу соберу готовый отчёт недели и помогу составить план на следующую (/plan).\n\n"
+    "Твоя сводка всегда под рукой: /mine."
 )
 
 HELP = (
-    "Я помогаю вести партнёрскую сеть: напоминаю заполнить таблицу, собираю отчёты и план на неделю (Сб-Пт).\n\n"
-    "/mine - моя сводка за сегодня и ссылки на ячейки в таблице\n"
-    "/plan - заполнить план на неделю (Сб-Пт) и получить текст для чата «План/факт»\n"
-    "/guide - как вести таблицу\n\n"
-    "Руководителям:\n"
-    "/report - утренняя сводка сейчас\n"
-    "/week - итоги недели Сб-Пт сейчас (сами приходят по пятницам в 19:00)\n"
-    "/status — проверка настроек\n"
-    "/bindchat — отправить в чате (или теме) партнёров, куда слать напоминания\n"
-    "/pause — пауза рассылок: до завтра 12:00, /pause 10.11.2027 — до даты, /pause стоп — без срока; /resume — включить\n"
-    "/setsheet ссылка — основная таблица\n"
-    "/setsandbox ссылка — таблица-песочница новых партнёров\n"
-    "/addpartner Фамилия Имя @ник почта — добавить новичка в песочницу и выдать доступ\n"
-    "/promote Фамилия Имя — перевести из песочницы в основную таблицу (доступ — по той же почте)\n"
-    "/access Фамилия Имя почта — выдать доступ уже добавленному партнёру\n"
-    "/products on|off — колонки «Продукт» и «Покупки» у партнёров\n"
-    "/setadmin почта пароль — вход бота в админку для оплат (в личке; сообщение бот удалит)\n"
-    "/setmoney ссылка — закрытая таблица «Деньги»: справочник продуктов, касса, дашборд\n"
-    "/setplan ссылка — таблица планирования: режимы партнёров (в отчёты — профессиональный и бизнес-хобби)\n"
-    "/myid — id чата и пользователя"
+    "Основные команды:\n\n"
+    "/mine  Твоя сводка за сегодня и прямые ссылки на контакты, которые ждут внимания\n"
+    "/plan  Составить план на неделю (Сб-Пт) и получить готовое сообщение для чата «План/факт»\n"
+    "/guide Короткая памятка по работе с таблицей\n\n"
+    "Для руководителей:\n"
+    "/report  Утренняя сводка сейчас\n"
+    "/week  Итоги недели (Сб-Пт) сейчас (сами приходят по пятницам в 19:00)\n"
+    "/status  Проверка настроек\n"
+    "/bindchat  Отправить в чате (или теме), куда слать напоминания\n"
+    "/pause  Пауза рассылок (до завтра 12:00, /pause 10.11.2027 до даты, /pause стоп без срока; /resume включить)\n"
+    "/setsheet ссылка  Основная таблица\n"
+    "/setsandbox ссылка  Таблица-песочница новых партнёров\n"
+    "/addpartner Фамилия Имя @ник почта  Добавить новичка в песочницу и выдать доступ\n"
+    "/promote Фамилия Имя  Перевести из песочницы в основную таблицу\n"
+    "/access Фамилия Имя почта  Выдать доступ уже добавленному партнёру\n"
+    "/products on|off  Колонки «Продукт» и «Покупки» у партнёров\n"
+    "/setadmin почта пароль  Вход бота в админку для оплат (в личке; сообщение бот удалит)\n"
+    "/setmoney ссылка  Закрытая таблица «Деньги»: справочник продуктов, касса, дашборд\n"
+    "/setplan ссылка  Таблица планирования: режимы партнёров\n"
+    "/myid  ID чата и пользователя"
 )
 
 
@@ -194,7 +196,7 @@ async def _send(ctx, chat_id: int, text: str, thread_id: int | None = None) -> N
 
 
 async def _deny(update: Update) -> None:
-    await update.effective_message.reply_text("Эта команда доступна руководителям сети.")
+    await update.effective_message.reply_text("Эта настройка доступна только руководителям сети.")
 
 
 # ---------- учёт пользователей ----------
@@ -216,14 +218,19 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     partner = net.directory.by_username(u.username or "") if net else None
     markup = None
     if _cfg(ctx).managers and _is_manager(ctx, update):
-        lines.insert(0, "✅ Ты в списке руководителей: сводка будет приходить сюда каждое утро в 8:00.\n")
+        lines.insert(0, "Ты в списке руководителей. Каждое утро в 08:00 сюда приходит компактная сводка по сети, "
+                        "а по пятницам в 19:00 итоговый разрез за неделю (Сб-Пт).\n")
     elif partner:
-        lines.insert(0, f"✅ Ты партнёр «{partner.name}»: вечером пришлю твою сводку по таблице.\n")
+        first_name = partner.name.split()[-1] if partner.name else ""
+        lines.insert(0, f"Рад видеть тебя на связи, {first_name}. Твоя вкладка «{partner.name}» подключена: "
+                        "по вечерам в 18:30 буду присылать короткую сводку по дню, а в пятницу в 18:00 помогу "
+                        "закрыть неделю и составить план.\n")
     elif update.effective_chat.type == "private":
-        lines = ["Привет! 🌿 Я помогаю партнёрам сети вести клиентов и планировать день.\n\n"
-                 "Если ты новый партнёр — нажми кнопку ниже: заведу тебе личную вкладку в таблице, "
-                 "где будут твои клиенты и план по часам."]
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("🌱 Я новый партнёр", callback_data="join")]])
+        lines = ["Рад знакомству. Я твой личный ассистент по партнёрской сети: помогаю бережно вести контакты, "
+                 "планировать неделю и вовремя замечать, кому стоит написать.\n\n"
+                 "Если ты только начинаешь работу в системе, нажми кнопку ниже. За минуту создам твою "
+                 "персональную вкладку в таблице и пришлю короткую шпаргалку."]
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Создать мою вкладку", callback_data="join")]])
     await update.effective_message.reply_text("\n".join(lines), reply_markup=markup)
 
 
@@ -234,12 +241,13 @@ async def _ask_name(ctx, update: Update) -> None:
     if not u.username:
         await ctx.bot.send_message(
             update.effective_chat.id,
-            "Чтобы я мог тебя узнавать, задай в Telegram имя пользователя: Настройки → Имя пользователя. "
-            "Потом снова нажми /join.")
+            "Чтобы я мог безошибочно связывать твой профиль с таблицей, укажи в Telegram имя пользователя: "
+            "Настройки -> Имя пользователя. После этого нажми /join, и мы сразу создадим вкладку.")
         return
     ctx.user_data["join"] = True
     await ctx.bot.send_message(update.effective_chat.id,
-                               "Напиши, пожалуйста, свои фамилию и имя, например: Иванова Мария")
+                               "Напиши, пожалуйста, свои фамилию и имя (например: Иванова Мария). "
+                               "Так будет называться твоя личная вкладка в таблице.")
 
 
 async def on_join_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -249,7 +257,8 @@ async def on_join_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
 async def cmd_join(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_chat.type != "private":
-        await update.effective_message.reply_text("Напиши мне /join в личные сообщения 🌿")
+        await update.effective_message.reply_text(
+            "Чтобы сохранить личную историю и переписку чистой, напиши эту команду мне в личные сообщения.")
         return
     await _ask_name(ctx, update)
 
@@ -274,7 +283,7 @@ async def on_private_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         await update.effective_message.reply_text(str(err))
         return
     ctx.user_data.pop("join", None)
-    await update.effective_message.reply_text("Создаю твою вкладку…")
+    await update.effective_message.reply_text("Подготавливаю твою личную вкладку в таблице, это займёт пару секунд...")
     _apply_overrides(ctx)
     try:
         added = await asyncio.to_thread(add_partner, _cfg(ctx), name, u.username or "", _today(_cfg(ctx)))
@@ -283,13 +292,17 @@ async def on_private_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         return
     except Exception:
         log.exception("Не удалось добавить партнёра")
-        await update.effective_message.reply_text("Что-то пошло не так — напиши, пожалуйста, Наталье Сергиенко (@Natalya_Sergienko) или Полине Кунегиной (@Polina_Kunegina).")
-        await _notify_managers(ctx, f"❗️ Не получилось завести вкладку для {name} (@{u.username}).")
+        await update.effective_message.reply_text(
+            "Сейчас не получилось создать вкладку автоматически. Напиши, пожалуйста, Наталье Сергиенко "
+            "(@Natalya_Sergienko) или Полине Кунегиной (@Polina_Kunegina), мы подключим её вручную.")
+        await _notify_managers(ctx, f"Не получилось завести вкладку для {name} (@{u.username}).")
         return
     await _send(ctx, update.effective_chat.id,
-                f"Готово, {e(added.name.split()[-1])}! 🌱 Вот твоя вкладка: {added.tab_url}\n\n" + GUIDE)
-    await _notify_managers(ctx, f"🌱 Новый партнёр в песочнице: <b>{e(added.name)}</b> (@{e(u.username)})\n"
-                                f"{added.tab_url}")
+                f"Всё готово, {e(added.name.split()[-1])}. Твоя персональная вкладка создана:\n"
+                f"{added.tab_url}\n\n"
+                "Ниже короткая памятка, чтобы сразу почувствовать опору в системе.\n\n" + GUIDE)
+    await _notify_managers(ctx, f"Новый участник в песочнице: <b>{e(added.name)}</b> (@{e(u.username)})\n"
+                                f"Вкладка: {added.tab_url}")
 
 
 async def cmd_addpartner(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -490,18 +503,20 @@ async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     partner = net.directory.by_username(update.effective_user.username or "")
     if partner is None:
         await update.effective_message.reply_text(
-            "Не нашёл тебя на листе «Партнёры». Напиши Наталье Сергиенко (@Natalya_Sergienko) или Полине Кунегиной (@Polina_Kunegina).")
+            "Не нашёл твой профиль на листе «Партнёры». Напиши, пожалуйста, Полине Кунегиной "
+            "(@Polina_Kunegina) или Наталье Сергиенко (@Natalya_Sergienko), чтобы подключить твою вкладку.")
         return
     stats = next((s for s in net.stats if s.name == partner.name), None)
     if stats is None:
         await update.effective_message.reply_text(
-            "Твоя вкладка ещё создаётся, загляни через час.")
+            "Твоя персональная вкладка сейчас готовится и появится в течение часа. "
+            "Я сразу смогу собирать по ней сводки.")
         return
     sid, gid, tab = net.tab_ref(partner.name)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     turnover = compute_turnover(partner.name, net.today, net.today, money_items, tree, unmatched)
     text = render_partner_daily(stats, tab, net.today, turnover, sid, gid, net.tab_url(partner.name))
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Заполнить план на неделю (/plan)", callback_data="plan:start")]])
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Составить план на неделю (/plan)", callback_data="plan:start")]])
     await ctx.bot.send_message(update.effective_chat.id, text, parse_mode=ParseMode.HTML,
                                reply_markup=markup, disable_web_page_preview=True)
 
@@ -913,9 +928,10 @@ async def job_friday_remind(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id, _, thread = chat.partition(":")
         try:
             await _send(ctx, int(chat_id),
-                        f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n"
-                        "До 18:00 МСК обновите в таблице касания и продажи. В 18:00 бот пришлёт каждому готовый отчёт "
-                        "для темы «План/факт» и кнопку для плана на следующую неделю (/plan).",
+                        f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n\n"
+                        "До 18:00 МСК обновите в таблице свои касания и продажи. В 18:00 я пришлю каждому "
+                        "в личные сообщения готовый недельный отчёт и кнопку для постановки плана на новую неделю (/plan). "
+                        "Останется только переслать оба сообщения в тему «План/факт».",
                         int(thread) if thread else None)
         except Exception:
             log.exception("Не удалось отправить пятничное напоминание в чат")
@@ -944,7 +960,7 @@ async def job_partner_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
     markup = InlineKeyboardMarkup([[
-        InlineKeyboardButton(f"Заполнить план ({week_label(nxt_start, nxt_end)})", callback_data="plan:start")
+        InlineKeyboardButton(f"Составить план ({week_label(nxt_start, nxt_end)})", callback_data="plan:start")
     ]])
     for s in net.stats:
         p = next((x for x in net.directory.partners if x.name == s.name), None)
@@ -958,7 +974,8 @@ async def job_partner_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await _send(ctx, found[0], report_msg)
             await ctx.bot.send_message(
                 found[0],
-                f"Перешли отчёт выше в чат «План/факт» и заполни план на новую неделю ({week_label(nxt_start, nxt_end)}):",
+                "Отчёт выше готов для пересылки в тему «План/факт».\n\n"
+                f"Когда отправишь его, нажми кнопку ниже, чтобы за 1 минуту зафиксировать план на новую неделю ({week_label(nxt_start, nxt_end)}):",
                 reply_markup=markup,
             )
         except Exception:
@@ -1011,9 +1028,12 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         w_start, w_end = sat_fri_week(net.today)
         try:
             await _send(ctx, int(chat_id),
-                        f"Коллеги, вечернее напоминание ({week_label(w_start, w_end)}).\n"
-                        "Обновите в таблице сегодняшние касания, продажи и даты следующих шагов по клиентам "
-                        "(колонки времени ведут по желанию те, кто привык).",
+                        f"Коллеги, добрый вечер. Напоминание по ритму недели ({week_label(w_start, w_end)}).\n\n"
+                        "Перед завершением дня загляни на свою вкладку в «Воронке» и обнови три вещи:\n"
+                        "- у каждого активного контакта стоит ближайшая дата следующего шага;\n"
+                        "- сегодняшние касания и продажи зафиксированы в таблице;\n"
+                        "- колонки времени ведут по желанию те, кто отслеживает нагрузку по этапам.\n\n"
+                        "Каждому, кто запускал бота, я уже отправил персональную сводку и прямые ссылки в личные сообщения.",
                         int(thread) if thread else None)
         except Exception:
             log.exception("Не удалось отправить напоминание в чат")

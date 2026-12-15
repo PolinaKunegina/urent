@@ -15,11 +15,12 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_far_step_color,
-                          ensure_filter_views, ensure_pause_status, refresh_status_lists,
-                          migrate_statuses, header_note_requests, ensure_structure, expand_history,
-                          fix_touch_columns, guide_is_current, refresh_stage_criteria,
-                          repair_month_block, rewrite_guide, sync_modes, upgrade_contact, write_summary)
+from .setup_sheet import (Sheet, backfill_history, bot_guide_is_current, ensure_event_status,
+                          ensure_far_step_color, ensure_filter_views, ensure_pause_status,
+                          refresh_status_lists, migrate_statuses, header_note_requests,
+                          ensure_structure, expand_history, fix_touch_columns, guide_is_current,
+                          refresh_stage_criteria, repair_month_block, rewrite_bot_guide,
+                          rewrite_guide, sync_modes, upgrade_contact, write_summary)
 from .sheets import fetch_xlsx, google_session, parse_partners
 from .workbook import parse_partner_tabs
 
@@ -196,6 +197,11 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
                     log.exception("Не удалось обновить цвета подсветки шага в таблице %s", b.sheet_id)
             if upgraded or (b.sheet_id not in _GUIDE_CHECKED and not guide_is_current(sh, b.sandbox)):
                 rewrite_guide(sh, sandbox=b.sandbox)   # инструкция — под новые колонки и новый текст
+            if b.sheet_id not in _GUIDE_CHECKED and not bot_guide_is_current(sh):
+                try:
+                    rewrite_bot_guide(sh)
+                except Exception:
+                    log.exception("Не удалось обновить лист «Инструкция-бот» в таблице %s", b.sheet_id)
             _GUIDE_CHECKED.add(b.sheet_id)
             if created:
                 log.info("Новые вкладки: %s", created)

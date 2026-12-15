@@ -123,7 +123,7 @@ def test_turnover_and_reports():
         st_anna, tab_anna, start, end, t_anna,
         plan={"first_touches": 5, "repeat_touches": 10, "personal_total": 20000, "network_total": 100000},
     )
-    assert "Отчёт за неделю (Сб 12.12 - Пт 18.12)" in weekly
+    assert "Недельный отчёт (Сб 12.12 - Пт 18.12)" in weekly
     assert "10 000 ₽ (план: 20 000 ₽)" in weekly
     assert "95 000 ₽ (план: 100 000 ₽)" in weekly
 
@@ -139,7 +139,7 @@ def test_turnover_and_reports():
     )
     assert "По продуктам за неделю:" in mgr
     assert "Книга ЛУ" in mgr
-    assert "Не сдали план на новую неделю (1): Орлов П." in mgr
+    assert "Ожидают постановки плана на новую неделю (1): Орлов П." in mgr
     assert "105 000 ₽" in mgr
 
 
@@ -169,12 +169,12 @@ def test_compact_morning_report_no_client_name_wall():
     text = render_managers_morning(st_list, tabs_by_name, today, money_items, "https://sheet")
     assert "<b>Сводка по сети за 14.12</b> (Сб 12.12 - Пт 18.12)" in text
     assert "Продажи с начала недели по продуктам:" in text
-    assert "Просрочка / нет шага</b> (30 из 32): Петрова А. (30)" in text
-    assert "Отодвинуты >14 дн.</b> (фиолетовые, 1): Петрова А. (1)" in text
+    assert "Просрочка / нет шага (30 из 32): Петрова А. (30)" in text
+    assert "Отодвинуты >14 дн. (фиолетовые, 1): Петрова А. (1)" in text
     assert "Клиент 0" not in text
     assert "Клиент 29" not in text
     assert "Отложенный Лид" not in text
-    assert "Не обновляли таблицу (2):" in text
+    assert "Пока без обновлений за вчера (2):" in text
     assert len(text) < 1500
 
 
@@ -288,3 +288,17 @@ def test_target_product_without_payment_status_not_counted_as_deal_or_purchase()
     assert [(d.client, d.product) for d in deals] == [("Купивший Клиент", "Книга ЛУ")]
     purchases = update_purchases([], "B", [tab], date(2026, 12, 15))
     assert [(c, p) for _, _, c, p, _ in purchases] == [("Купивший Клиент", "Книга ЛУ")]
+
+
+def test_bot_guide_tab_content_and_formatting():
+    from bot.guide import BOT_GUIDE, BOT_GUIDE_TAB, bot_guide_requests, bot_guide_values
+    from bot.workbook import SERVICE_TABS
+
+    assert BOT_GUIDE_TAB in SERVICE_TABS
+    vals = bot_guide_values()
+    assert vals[0][0].startswith("Бот «Пульс партнёрской сети»")
+    joined = " ".join(r[0] for r in vals)
+    assert "/plan" in joined and "/mine" in joined and "/join" in joined
+    assert all("—" not in text for _, text in BOT_GUIDE)
+    reqs = bot_guide_requests(10)
+    assert len(reqs) == 2 + len(BOT_GUIDE)

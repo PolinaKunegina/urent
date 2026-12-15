@@ -538,8 +538,8 @@ def evening_lines(tab, events: dict[str, Event], today: date) -> list[str]:
             todays.setdefault(ev.key, []).append(c.name + (" ✓" if c.attended else ""))
     out = []
     for k, names in todays.items():
-        out.append(f"📍 Сегодня «{events[k].title}»: отметь галочкой «Был», кто пришёл — "
-                   + ", ".join(names))
+        out.append(f"Сегодня проходит «{events[k].title}». Не забудь отметить галочкой «Был» тех гостей, кто пришёл: "
+                   + ", ".join(names) + ".")
     return out
 
 

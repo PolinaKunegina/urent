@@ -302,20 +302,21 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
     first_w, rep_w = count_touches(tab, w_start, today) if tab else (0, 0)
 
     out = [
-        f"<b>Отчёт за {today:%d.%m} ({_e(s.name)})</b>",
+        f"<b>Итоги дня · {today:%d.%m} ({_e(s.name)})</b>",
         f"Неделя: {week_label(w_start, w_end)}",
-        f"1. Первых касаний с новыми лидами: <b>{first_d}</b> (за неделю: {first_w})",
-        f"2. Повторных касаний: <b>{rep_d}</b> (за неделю: {rep_w})",
+        "",
+        f"1. Новые лиды (1-е касание): <b>{first_d}</b> (за неделю: {first_w})",
+        f"2. Повторные касания: <b>{rep_d}</b> (за неделю: {rep_w})",
     ]
     if turnover and turnover.personal_lines:
-        out.append(f"3. Личные продажи за сегодня: <b>{turnover.personal_count} шт</b> на <b>{fmt_rub(turnover.personal_total)}</b>")
+        out.append(f"3. Личные продажи за сегодня: <b>{turnover.personal_count} шт на {fmt_rub(turnover.personal_total)}</b>")
         out += _format_sales_lines(turnover.personal_lines)
     else:
         out.append("3. Личные продажи за сегодня: 0")
 
     if turnover and turnover.has_network:
         if turnover.network_lines:
-            out.append(f"4. Продажи в сетке за сегодня: <b>{turnover.network_count} шт</b> на <b>{fmt_rub(turnover.network_total)}</b>")
+            out.append(f"4. Продажи в сетке за сегодня: <b>{turnover.network_count} шт на {fmt_rub(turnover.network_total)}</b>")
             out += _format_sales_lines(turnover.network_lines)
         else:
             out.append("4. Продажи в сетке за сегодня: 0")
@@ -326,17 +327,17 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
     # Служебный блок напоминания (ссылки на конкретные ячейки и неотмеченные оплаты)
     reminders: list[str] = []
     if s.no_touch:
-        reminders.append(f"Просрочен или не задан следующий шаг ({len(s.no_touch)}):")
+        reminders.append(f"Контакты, которые ждут следующего шага ({len(s.no_touch)}):")
         for name, url in no_touch_links(tab, s.no_touch[:15], sheet_id, gid):
             reminders.append(f'  - <a href="{url}">{_e(name)}</a>' if url else f"  - {_e(name)}")
         if len(s.no_touch) > 15:
             reminders.append(f"  ... и ещё {len(s.no_touch) - 15}")
     if turnover and turnover.unmarked_cash:
-        reminders.append("Прошли оплаты в кассе, отметь их в таблице:")
+        reminders.append("Прошли оплаты в кассе, стоит отметить их у себя на вкладке:")
         for c in turnover.unmarked_cash[:5]:
             reminders.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
     if reminders:
-        out += ["", "<b>Что обновить в таблице:</b>", *reminders]
+        out += ["", "<b>На что обратить внимание в таблице:</b>", *reminders]
     if tab_url:
         out += ["", f'<a href="{tab_url}">Открыть свою вкладку</a>']
     return "\n".join(out)
@@ -353,11 +354,11 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
     p_net_tot = plan.get("network_total") if plan else None
 
     out = [
-        f"<b>Отчёт за неделю ({week_label(start, end)})</b>",
+        f"<b>Недельный отчёт ({week_label(start, end)})</b>",
         f"Партнёр: {_e(s.name)}",
         "",
-        f"1. Первых касаний с новыми лидами: <b>{_plan_vs_fact(first_w, p_first)}</b>",
-        f"2. Повторных касаний за неделю: <b>{_plan_vs_fact(rep_w, p_rep)}</b>",
+        f"1. Первые касания с новыми лидами: <b>{_plan_vs_fact(first_w, p_first)}</b>",
+        f"2. Повторные касания за неделю: <b>{_plan_vs_fact(rep_w, p_rep)}</b>",
     ]
     if turnover and turnover.personal_lines:
         out.append(f"3. Личные продажи: <b>{turnover.personal_count} шт</b>")
@@ -370,7 +371,7 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         if turnover.network_lines:
             out.append(f"4. Продажи в сетке: <b>{turnover.network_count} шт</b>")
             out += _format_sales_lines(turnover.network_lines)
-            out.append(f"   Сумма продаж в сетке: <b>{_plan_vs_fact(turnover.network_total, p_net_tot, rub=True)}</b>")
+            out.append(f"   Общая сумма в сетке: <b>{_plan_vs_fact(turnover.network_total, p_net_tot, rub=True)}</b>")
         else:
             out.append(f"4. Продажи в сетке: <b>{_plan_vs_fact(0, p_net_tot, rub=True) if p_net_tot else '0'}</b>")
 
@@ -378,7 +379,7 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         out.append(f"Время за неделю: {_hours_line(s.week)} ч")
 
     if turnover and turnover.unmarked_cash:
-        out += ["", "Оплаты из кассы, которых пока нет в твоей вкладке:"]
+        out += ["", "Оплаты в кассе, которых пока нет на твоей вкладке:"]
         for c in turnover.unmarked_cash[:5]:
             out.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
     if tab_url:
@@ -388,12 +389,14 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
 
 def render_friday_reminder(name: str, start: date, end: date, tab_url: str = "") -> str:
     out = [
-        f"<b>{_e(name)}, закрываем неделю ({week_label(start, end)})</b>",
-        "До 18:00 МСК обнови в таблице касания и продажи за неделю.",
-        "В 18:00 пришлю готовый недельный отчёт (для чата «План/факт») и кнопку для плана на новую неделю.",
+        f"<b>{_e(name)}, сегодня завершаем неделю ({week_label(start, end)})</b>",
+        "",
+        "До 18:00 МСК занеси в таблицу актуальные касания и продажи за неделю. "
+        "В 18:00 я пришлю готовый недельный отчёт, который можно сразу переслать в чат «План/факт», "
+        "и открою настройку плана на новую неделю.",
     ]
     if tab_url:
-        out.append(f'<a href="{tab_url}">Открыть свою вкладку</a>')
+        out += ["", f'<a href="{tab_url}">Открыть свою вкладку</a>']
     return "\n".join(out)
 
 
@@ -441,8 +444,8 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
 
     out = [
         f"<b>Сводка по сети за {y:%d.%m}</b> ({week_label(w_start, w_end)})",
-        f"Партнёров: <b>{len(stats)}</b> | Работали вчера: <b>{len(worked)}</b> из {len(stats)}",
-        f"Вчера: 1-х касаний <b>{y_first}</b> | повт. <b>{y_rep}</b> | продаж <b>{y_sales_cnt} шт</b> ({fmt_rub(y_sales_sum)})",
+        f"Партнёров в контуре: <b>{len(stats)}</b> | Обновили вчера: <b>{len(worked)}</b> из {len(stats)}",
+        f"За вчера: 1-х касаний <b>{y_first}</b> | повт. <b>{y_rep}</b> | продаж <b>{y_sales_cnt} шт</b> ({fmt_rub(y_sales_sum)})",
         f"С начала недели: 1-х <b>{w_first}</b> | повт. <b>{w_rep}</b> | продаж <b>{w_sales_cnt} шт</b> ({fmt_rub(w_sales_sum)})",
     ]
 
@@ -450,7 +453,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         out += ["", "<b>Продажи с начала недели по продуктам:</b>"]
         out += _format_sales_lines(w_prod_lines)
 
-    out += ["", f"<b>Активность за {y:%d.%m}:</b>"]
+    out += ["", f"<b>Динамика за {y:%d.%m}:</b>"]
     if worked:
         for s, fy, ry, t_y, has_hours in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
             parts = [f"1-е: {fy}", f"повт: {ry}"]
@@ -460,19 +463,20 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
                 parts.append(f"время: {_hours_line(s.yesterday_fact)} ч")
             out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
     else:
-        out.append("  никто не внёс касания и продажи")
+        out.append("  за вчера касаний и продаж ещё не вносили")
 
     active_tot = sum(len(s.active) for s in stats)
     no_touch_tot = sum(len(s.no_touch) for s in stats)
     by_nt = sorted((s for s in stats if s.no_touch), key=lambda s: -len(s.no_touch))
+    out += ["", "<b>Фокус внимания по базе:</b>"]
     if by_nt:
         top = [f"{_e(_short_name(s.label))} ({len(s.no_touch)})" for s in by_nt[:5]]
         rest = by_nt[5:]
         if rest:
             top.append(f"ещё {len(rest)} партн. ({sum(len(s.no_touch) for s in rest)})")
-        out += ["", f"<b>Просрочка / нет шага</b> ({no_touch_tot} из {active_tot}): " + ", ".join(top)]
+        out.append(f"Просрочка / нет шага ({no_touch_tot} из {active_tot}): " + ", ".join(top))
     else:
-        out += ["", "<b>Просрочка / нет шага:</b> 0 (у всех клиентов шаг в сроке)"]
+        out.append("Просрочка / нет шага: 0 (у всех клиентов шаг в сроке)")
 
     far_tot = sum(len(s.far_touch) for s in stats)
     by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
@@ -481,19 +485,19 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         rest_far = by_far[5:]
         if rest_far:
             top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
-        out.append(f"<b>Отодвинуты >14 дн.</b> (фиолетовые, {far_tot}): " + ", ".join(top_far))
+        out.append(f"Отодвинуты >14 дн. (фиолетовые, {far_tot}): " + ", ".join(top_far))
 
     if silent:
-        out += ["", f"<b>Не обновляли таблицу ({len(silent)}):</b> {_e(', '.join(silent))}"]
+        out += ["", f"<b>Пока без обновлений за вчера ({len(silent)}):</b> {_e(', '.join(silent))}"]
 
     empty = [_short_name(s.label) for s in stats if not s.active and not s.closed]
     if empty:
-        out.append(f"<b>Пустая вкладка ({len(empty)}):</b> {_e(', '.join(empty))}")
+        out.append(f"<b>Вкладки без внесённых лидов ({len(empty)}):</b> {_e(', '.join(empty))}")
 
     for err in errors or []:
         out += ["", f"Ошибка: {_e(err)}"]
     if sheet_url:
-        out += ["", f'<a href="{sheet_url}">Открыть сводку в таблице</a>']
+        out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
     return "\n".join(out)
 
 
@@ -533,7 +537,7 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
 
     out = [
         f"<b>Итоги недели по сети ({week_label(start, end)})</b>",
-        f"Партнёров: <b>{len(stats)}</b> | Заполнили неделю: <b>{len(active_rows)}</b> из {len(stats)}",
+        f"Партнёров в контуре: <b>{len(stats)}</b> | Активны за неделю: <b>{len(active_rows)}</b> из {len(stats)}",
         f"Первых касаний: <b>{tot_first}</b> | Повторных касаний: <b>{tot_rep}</b>",
         f"Продаж по сети: <b>{tot_sales_cnt} шт</b> на <b>{fmt_rub(tot_sales_sum)}</b>",
     ]
@@ -544,7 +548,7 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
             out += ["", "<b>По продуктам за неделю:</b>"]
             out += _format_sales_lines(prod_lines)
 
-    out += ["", "<b>Активные за неделю:</b>"]
+    out += ["", "<b>Результаты партнёров (факт / план):</b>"]
     if active_rows:
         for s, f_n, r_n, t, pl in sorted(active_rows, key=lambda x: (-(x[3].personal_total if x[3] else 0), -(x[1] + x[2]), x[0].name)):
             f_str = f"{f_n}/{pl['first_touches']}" if pl else str(f_n)
@@ -563,12 +567,12 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
                 parts.append(f"время: {_hours_line(s.week)} ч")
             out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
     else:
-        out.append("  за неделю никто не внёс касания и продажи")
+        out.append("  за неделю касаний и продаж ещё не вносили")
 
-    out += ["", "<b>Контроль заполнения:</b>"]
-    out.append(f"Не обновили таблицу ({len(not_filled_table)}): " +
-               (_e(", ".join(not_filled_table)) if not_filled_table else "все заполнили"))
-    out.append(f"Не сдали план на новую неделю ({len(not_filled_plan)}): " +
+    out += ["", "<b>Кому нужна поддержка к понедельнику:</b>"]
+    out.append(f"Пока без обновлений в таблице ({len(not_filled_table)}): " +
+               (_e(", ".join(not_filled_table)) if not_filled_table else "все обновили"))
+    out.append(f"Ожидают постановки плана на новую неделю ({len(not_filled_plan)}): " +
                (_e(", ".join(not_filled_plan)) if not_filled_plan else "все сдали"))
     far_tot = sum(len(s.far_touch) for s in stats)
     by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))

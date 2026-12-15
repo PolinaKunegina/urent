@@ -13,7 +13,8 @@ import time as _time
 from datetime import date
 from urllib.parse import quote
 
-from .guide import GUIDE, GUIDE_TAB, guide_requests, guide_values
+from .guide import (BOT_GUIDE, BOT_GUIDE_TAB, GUIDE, GUIDE_TAB, bot_guide_requests,
+                    bot_guide_values, guide_requests, guide_values)
 from .modes import ARCHIVE_PREFIX
 from .partners import Directory
 from .workbook import (MONTH_COL, PLAN_COL0, PLAN_HEADERS, STATUSES, col_letter, link_cell,
@@ -911,6 +912,34 @@ def rewrite_guide(sh: Sheet, sandbox: bool = False) -> int:
         sh.clear(f"'{GUIDE_TAB}'!A1:B{len(GUIDE) + 5}")
     sh.put(f"'{GUIDE_TAB}'!A1", guide_values(sandbox), raw=True)
     reqs = guide_requests(gid)
+    if TOC in sh.tabs():
+        reqs.append(link_cell(gid, 0, 1, [("← Оглавление", f"#gid={sh.tabs()[TOC]}")]))
+    sh.batch(reqs)
+    return gid
+
+
+def bot_guide_is_current(sh: Sheet) -> bool:
+    """Текст «Инструкция-бот» в таблице совпадает с текстом в коде."""
+    if BOT_GUIDE_TAB not in sh.tabs():
+        return False
+    have = [r[0] if r else "" for r in sh.get_values(f"'{BOT_GUIDE_TAB}'!A1:A{len(BOT_GUIDE) + 5}")]
+    want = [r[0] for r in bot_guide_values()]
+    return have[:len(want)] == want and not any(have[len(want):])
+
+
+def rewrite_bot_guide(sh: Sheet) -> int:
+    """Создаёт или обновляет лист «Инструкция-бот» без пересоздания существующего листа."""
+    tabs = sh.tabs()
+    if BOT_GUIDE_TAB not in tabs:
+        ensure_toc_tab(sh, tabs)
+        gid = sh.add_tab(BOT_GUIDE_TAB, index=2, rows=len(BOT_GUIDE) + 5, cols=2)
+    else:
+        gid = tabs[BOT_GUIDE_TAB]
+        sh.batch([{"updateSheetProperties": {"properties": {"sheetId": gid, "gridProperties": {
+            "rowCount": len(BOT_GUIDE) + 5, "columnCount": 2}}, "fields": "gridProperties(rowCount,columnCount)"}}])
+        sh.clear(f"'{BOT_GUIDE_TAB}'!A1:B{len(BOT_GUIDE) + 5}")
+    sh.put(f"'{BOT_GUIDE_TAB}'!A1", bot_guide_values(), raw=True)
+    reqs = bot_guide_requests(gid)
     if TOC in sh.tabs():
         reqs.append(link_cell(gid, 0, 1, [("← Оглавление", f"#gid={sh.tabs()[TOC]}")]))
     sh.batch(reqs)

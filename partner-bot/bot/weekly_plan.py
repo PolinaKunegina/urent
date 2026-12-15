@@ -87,8 +87,8 @@ def render_plan_message(plan: dict, has_network: bool = False) -> str:
         f"<b>План на неделю ({week_label(ws, we)})</b>",
         f"Партнёр: {_e(plan['partner'])}",
         "",
-        f"1. Первых касаний с новыми лидами: <b>{int(plan.get('first_touches', 0))}</b>",
-        f"2. Повторных касаний за неделю: <b>{int(plan.get('repeat_touches', 0))}</b>",
+        f"1. Первые касания с новыми лидами: <b>{int(plan.get('first_touches', 0))}</b>",
+        f"2. Повторные касания за неделю: <b>{int(plan.get('repeat_touches', 0))}</b>",
     ]
     p_sales = plan.get("personal_sales") or []
     p_tot = float(plan.get("personal_total") or 0)
@@ -183,7 +183,7 @@ def _qty_keyboard(prefix: str) -> InlineKeyboardMarkup:
 
 def _confirm_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Сохранить план", callback_data="plan:save")],
+        [InlineKeyboardButton("Сохранить и получить текст", callback_data="plan:save")],
         [InlineKeyboardButton("Заполнить заново", callback_data="plan:restart"),
          InlineKeyboardButton("Отмена", callback_data="plan:cancel")],
     ])
@@ -211,14 +211,16 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
         chat = update.effective_chat
         u = update.effective_user
         if chat.type != "private":
-            await update.effective_message.reply_text("Заполнять план на неделю удобно в личке с ботом: напиши /plan мне в ЛС.")
+            await update.effective_message.reply_text(
+                "Чтобы сохранить личную историю и переписку чистой, напиши эту команду мне в личные сообщения.")
             return ConversationHandler.END
 
         info = await load_ctx_fn(ctx, u.username or "")
         if not info:
             await ctx.bot.send_message(
                 chat.id,
-                "Не нашёл тебя на листе «Партнёры». Напиши Полине Кунегиной (@Polina_Kunegina) или Наталье Сергиенко (@Natalya_Sergienko).",
+                "Не нашёл твой профиль на листе «Партнёры». Напиши, пожалуйста, Полине Кунегиной "
+                "(@Polina_Kunegina) или Наталье Сергиенко (@Natalya_Sergienko), чтобы подключить твою вкладку.",
             )
             return ConversationHandler.END
 
@@ -250,13 +252,13 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             "picked_idx": None,
         }
 
-        hint = f" (на прошлой неделе было: {prev_first})" if prev_first else ""
+        hint = f" Для ориентира: на прошлой неделе было {prev_first}." if prev_first else ""
         await ctx.bot.send_message(
             chat.id,
             f"<b>План на неделю ({week_label(ws, we)})</b>\n"
-            f"Неделя считается с субботы по пятницу.\n\n"
-            f"Шаг 1. Сколько <b>первых касаний с новыми лидами</b> планируешь за неделю?{hint}\n"
-            f"Напиши число (или /cancel для отмены).",
+            f"Отчётный период: с субботы по пятницу.\n\n"
+            f"Шаг 1 из 4. Сколько <b>первых касаний с новыми лидами</b> ты планируешь на этой неделе?{hint}\n"
+            f"Напиши число (для выхода можно нажать /cancel).",
             parse_mode=ParseMode.HTML,
         )
         return FIRST_TOUCHES
@@ -264,7 +266,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
     async def on_first_touches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         n = parse_int(update.effective_message.text)
         if n is None:
-            await update.effective_message.reply_text("Напиши целое число, например 10.")
+            await update.effective_message.reply_text("Пожалуйста, введи целое число (например, 5).")
             return FIRST_TOUCHES
         st = ctx.user_data["plan_state"]
         st["first_touches"] = n
@@ -274,9 +276,9 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             [InlineKeyboardButton("Отмена", callback_data="plan:cancel")],
         ])
         await update.effective_message.reply_text(
-            f"Шаг 2. Сколько <b>повторных касаний</b> планируешь за неделю?\n"
-            f"По датам «Следующий шаг» в твоей таблице на эту неделю запланировано: <b>{auto}</b>.\n"
-            f"Нажми кнопку или напиши своё число.",
+            f"Шаг 2 из 4. Сколько <b>повторных касаний</b> планируешь на неделю?\n\n"
+            f"По датам «Следующий шаг» на твоей вкладке уже запланировано: <b>{auto}</b>.\n"
+            f"Подтверди это число кнопкой или напиши своё.",
             parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )
@@ -285,13 +287,13 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
     async def _ask_personal_sales(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         st = ctx.user_data["plan_state"]
         items = st["personal_sales"]
-        lines = ["Шаг 3. <b>План личных продаж</b>: выбери продукт (можно несколько)."]
+        lines = ["Шаг 3 из 4. <b>План личных продаж</b>: выбери продукт (можно добавить несколько позиций)."]
         if items:
             tot = sum(x["total"] for x in items)
-            lines.append("Уже выбрано:")
+            lines.append("Уже в плане:")
             for it in items:
                 lines.append(f"  - {_e(it['product'])}: {it['count']} шт ({fmt_rub(it['total'])})")
-            lines.append(f"Итого: <b>{fmt_rub(tot)}</b>")
+            lines.append(f"Итого по личным продажам: <b>{fmt_rub(tot)}</b>")
         await ctx.bot.send_message(
             chat_id,
             "\n".join(lines),
@@ -310,7 +312,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
     async def on_repeat_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         n = parse_int(update.effective_message.text)
         if n is None:
-            await update.effective_message.reply_text("Напиши целое число или нажми кнопку выше.")
+            await update.effective_message.reply_text("Пожалуйста, введи целое число (например, 5) или нажми кнопку выше.")
             return REPEAT_TOUCHES
         ctx.user_data["plan_state"]["repeat_touches"] = n
         return await _ask_personal_sales(update.effective_chat.id, ctx)
@@ -321,16 +323,17 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             return await _ask_confirm(chat_id, ctx)
         items = st["network_sales"]
         lines = [
-            f"Шаг 4. <b>План продаж в твоей сетке</b> (партнёров в ветке: {len(st['downline'])}).",
+            f"Шаг 4 из 4. <b>План продаж в твоей сетке</b> (участников в ветке: {len(st['downline'])}).",
         ]
         if items:
             tot = sum(x["total"] for x in items)
-            lines.append("По уже сданным планам твоей ветки / выбранным позициям:")
+            lines.append("По уже сданным планам твоей команды / выбранным позициям:")
             for it in items:
                 lines.append(f"  - {_e(it['product'])}: {it['count']} шт ({fmt_rub(it['total'])})")
             lines.append(f"Итого по сетке: <b>{fmt_rub(tot)}</b>")
         else:
-            lines.append("Партнёры из твоей ветки ещё не сдали планы. Можешь добавить продукты или пропустить.")
+            lines.append("Участники твоей ветки ещё не зафиксировали планы на эту неделю. "
+                         "Можешь задать ориентир по продуктам вручную или пропустить этот шаг.")
         await ctx.bot.send_message(
             chat_id,
             "\n".join(lines),
@@ -356,7 +359,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
         preview = render_plan_message(plan, has_network=bool(st["downline"]))
         await ctx.bot.send_message(
             chat_id,
-            "Проверь план перед сохранением:\n\n" + preview,
+            "Проверь свой план перед сохранением:\n\n" + preview,
             parse_mode=ParseMode.HTML,
             reply_markup=_confirm_keyboard(),
         )
@@ -383,8 +386,8 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             name, price = st["products"][idx]
             await ctx.bot.send_message(
                 update.effective_chat.id,
-                f"Сколько продаж продукта <b>{_e(name)}</b> ({fmt_rub(price)}) планируешь?\n"
-                f"Выбери кнопку или напиши число.",
+                f"Сколько продаж продукта <b>{_e(name)}</b> ({fmt_rub(price)}) планируешь на неделю?\n"
+                f"Выбери вариант или напиши число.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=_qty_keyboard(prefix),
             )
@@ -419,7 +422,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
         async def _handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
             n = parse_int(update.effective_message.text)
             if not n or n <= 0:
-                await update.effective_message.reply_text("Напиши положительное число, например 2.")
+                await update.effective_message.reply_text("Пожалуйста, введи целое число (например, 5).")
                 return PERSONAL_QTY if prefix == "ps" else NETWORK_QTY
             return await _add_qty(update.effective_chat.id, ctx, prefix, n)
         return _handler
@@ -445,7 +448,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             final_text = render_plan_message(plan, has_network=bool(st["downline"]))
             await ctx.bot.send_message(
                 update.effective_chat.id,
-                "План сохранён в таблицу. Ниже готовое сообщение, которое можно сразу переслать в чат «План/факт»:",
+                "План сохранён и добавлен на лист «Планы на неделю». Ниже готовое сообщение, которое можно сразу переслать в чат «План/факт».",
             )
             await ctx.bot.send_message(update.effective_chat.id, final_text, parse_mode=ParseMode.HTML)
             ctx.user_data.pop("plan_state", None)
@@ -456,7 +459,10 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
         if update.callback_query:
             await update.callback_query.answer()
         ctx.user_data.pop("plan_state", None)
-        await ctx.bot.send_message(update.effective_chat.id, "Заполнение плана отменено. Вернуться можно командой /plan.")
+        await ctx.bot.send_message(
+            update.effective_chat.id,
+            "Заполнение плана остановлено. Вернуться к нему можно в любой момент командой /plan.",
+        )
         return ConversationHandler.END
 
     return ConversationHandler(

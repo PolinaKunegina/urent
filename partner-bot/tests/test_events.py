@@ -159,7 +159,7 @@ def test_guest_goes_to_partner_tab():
 def test_evening_lines_for_event_day():
     t = tab_with_events(clients=[{"name": "Котова Вера", "event": K1, "came": True}, {"name": "Орлов Пётр", "event": K1}])
     assert evening_lines(t, {e.key: e for e in EV}, date(2026, 11, 19)) == [
-        "📍 Сегодня «Бизнес-встреча»: отметь галочкой «Был», кто пришёл — Котова Вера ✓, Орлов Пётр"]
+        "Сегодня проходит «Бизнес-встреча». Не забудь отметить галочкой «Был» тех гостей, кто пришёл: Котова Вера ✓, Орлов Пётр."]
     assert evening_lines(t, {e.key: e for e in EV}, TODAY) == []
 
 
