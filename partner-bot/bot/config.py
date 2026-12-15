@@ -20,8 +20,10 @@ class Config:
     partners_chat_id: int | None = None      # можно не задавать: /bindchat в чате партнёров
     report_time: time = time(8, 0)
     reminder_time: time | None = time(18, 30)
-    weekly_day: int | None = 3               # итоги недели: 3 = четверг (к пятничной встрече)
-    weekly_time: time = time(15, 0)          # в 15:00 — чтобы к пятнице успеть сделать презентацию
+    friday_remind_time: time | None = time(15, 0)     # пятница 15:00: предупреждение о закрытии недели Сб-Пт
+    partner_weekly_time: time | None = time(18, 0)    # пятница 18:00: недельный отчёт партнёрам + кнопка /plan
+    weekly_day: int | None = 4                        # итоги недели: 4 = пятница (неделя Сб-Пт)
+    weekly_time: time = time(19, 0)                   # пятница 19:00: общая сводка руководителям после дедлайна 18:00
     tz: ZoneInfo = ZoneInfo("Europe/Moscow")
     exclude_status_regex: str = r"отказ"
     closed_status_regex: str = r"стал ментором|оплатил пакет|240|280|650"   # сделка закрыта, касание не нужно
@@ -58,7 +60,7 @@ def _bool(raw: str) -> bool:
 def load_config() -> Config:
     env = os.environ.get
     partners_chat = env("PARTNERS_CHAT_ID", "").strip()
-    weekly = env("WEEKLY_REPORT_DAY", "3").strip()   # старый WEEKLY_DAY (понедельник) больше не читаем
+    weekly = env("WEEKLY_REPORT_DAY", "4").strip()   # 4 = пятница (неделя Сб-Пт)
     return Config(
         bot_token=env("TELEGRAM_BOT_TOKEN", ""),
         service_account_file=env("GOOGLE_SERVICE_ACCOUNT_FILE", "secrets/service-account.json"),
@@ -70,8 +72,10 @@ def load_config() -> Config:
         partners_chat_id=int(partners_chat) if partners_chat else None,
         report_time=_time(env("REPORT_TIME", "08:00")) or time(8, 0),
         reminder_time=_time(env("REMINDER_TIME", "18:30")),
+        friday_remind_time=_time(env("FRIDAY_REMIND_TIME", "15:00")),
+        partner_weekly_time=_time(env("PARTNER_WEEKLY_TIME", "18:00")),
         weekly_day=None if weekly.lower() in {"off", "-", ""} else int(weekly),
-        weekly_time=_time(env("WEEKLY_REPORT_TIME", "15:00")) or time(15, 0),
+        weekly_time=_time(env("WEEKLY_REPORT_TIME", "19:00")) or time(19, 0),
         tz=ZoneInfo(env("TZ_NAME", "Europe/Moscow")),
         exclude_status_regex=env("EXCLUDE_STATUS_REGEX", r"отказ"),
         closed_status_regex=env("CLOSED_STATUS_REGEX", r"стал ментором|оплатил пакет|240|280|650"),

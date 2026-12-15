@@ -23,8 +23,14 @@ from .config import Config, load_config
 from .network import (e, needs_evening_ping, render_evening_chat, render_partner_status,
                       split_message)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
+from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
+                           parse_money_sheet_snapshot, render_friday_reminder,
+                           render_managers_morning, render_managers_weekly,
+                           render_partner_daily, render_partner_weekly,
+                           sat_fri_week, week_label)
 from .report import load_network, morning_text, sync, weekly_text
 from .store import Store
+from .weekly_plan import DEFAULT_PRODUCTS, build_plan_handler, sync_plans_sheet
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -41,18 +47,21 @@ GUIDE = (
     "касание прошло — просто впиши новый шаг. Красным горит тот, у кого шага нет в ближайшие 7 дней.\n\n"
     "<b>Справа — день по часам</b> (ссылка «→ к моим часам» вверху). Факт таблица считает сама из минут "
     "у клиентов, тебе остаётся план на завтра (голубая строка) и пара слов, что сделал(а) сегодня.\n\n"
-    "<b>Вечерний ритуал до 19:00:</b> у всех клиентов есть следующий шаг, у сегодняшних касаний — "
-    "минуты и этап, внесён план.\n\n"
-    "Подробно — на листе «Инструкция» в таблице. Твоя вкладка — по команде /mine."
+    "<b>Вечерний ритуал до 18:30:</b> у всех клиентов есть следующий шаг с датой, отмечены сегодняшние касания и продажи. "
+    "Колонки времени (часы по этапам) ведут те, кто привык, для новичков они не обязательны.\n\n"
+    "<b>Отчётная неделя: с субботы по пятницу (Сб-Пт).</b> В пятницу до 18:00 дозаполни таблицу, в 18:00 бот пришлёт "
+    "готовый отчёт для чата «План/факт» и кнопку для плана на новую неделю (/plan).\n\n"
+    "Подробно на листе «Инструкция» в таблице. Твоя сводка: /mine, план на неделю: /plan."
 )
 
 HELP = (
-    "Я помогаю вести партнёрскую сеть: напоминаю заполнить таблицу и собираю аналитику.\n\n"
-    "/mine — моя сводка и ссылка на мою вкладку\n"
-    "/guide — как вести таблицу\n\n"
+    "Я помогаю вести партнёрскую сеть: напоминаю заполнить таблицу, собираю отчёты и план на неделю (Сб-Пт).\n\n"
+    "/mine - моя сводка за сегодня и ссылки на ячейки в таблице\n"
+    "/plan - заполнить план на неделю (Сб-Пт) и получить текст для чата «План/факт»\n"
+    "/guide - как вести таблицу\n\n"
     "Руководителям:\n"
-    "/report — утренняя сводка сейчас\n"
-    "/week — итоги последних 7 дней (сами приходят по четвергам в 15:00)\n"
+    "/report - утренняя сводка сейчас\n"
+    "/week - итоги недели Сб-Пт сейчас (сами приходят по пятницам в 19:00)\n"
     "/status — проверка настроек\n"
     "/bindchat — отправить в чате (или теме) партнёров, куда слать напоминания\n"
     "/pause — пауза рассылок: до завтра 12:00, /pause 10.11.2027 — до даты, /pause стоп — без срока; /resume — включить\n"
@@ -389,19 +398,91 @@ async def cmd_deploykey(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         + ("\n⚠ " + status.splitlines()[-1] + "\n" + "\n".join(log_tail) if "сборка не прошла" in status else ""))
 
 
+async def _build_morning_text(ctx, net) -> str:
+    from .onboarding import SANDBOX_DAYS, due_for_promotion
+    money_items, _, _, _ = await _load_money_snapshot(ctx, net.today)
+    tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
+    text = render_managers_morning(net.reporting, tabs_by_name, net.today, money_items, net.main_url(), net.errors)
+    due = [x for b in net.books if b.sandbox for x in due_for_promotion(b.directory, net.today)]
+    if due:
+        text += (f"\n\n🌱 <b>{SANDBOX_DAYS} дней в песочнице — пора переводить в основную таблицу</b>\n"
+                 + "\n".join(f"{n} (с {d:%d.%m}) — /promote {n}" for n, d in due))
+    return text
+
+
 async def cmd_report(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_manager(ctx, update):
         return await _deny(update)
     await update.effective_message.reply_text("Собираю сводку…")
     net = await _network(ctx)
-    await _send(ctx, update.effective_chat.id, morning_text(net))
+    await _send(ctx, update.effective_chat.id, await _build_morning_text(ctx, net))
+
+
+async def _load_money_snapshot(ctx, today):
+    """Читает готовый срез из «Денег» (оборот, неотмеченные оплаты кассы, дерево наставников, продукты)."""
+    money_id = await asyncio.to_thread(_setting, ctx, "money_sheet")
+    if not money_id:
+        return [], [], PartnerTree(), []
+    cfg = _cfg(ctx)
+
+    def _fetch():
+        from .setup_sheet import Sheet
+        from .sheets import google_session
+        sh = Sheet(google_session(cfg.service_account_file), money_id)
+        return parse_money_sheet_snapshot(sh, today)
+
+    try:
+        return await asyncio.to_thread(_fetch)
+    except Exception:
+        log.exception("Не удалось прочитать срез из таблицы «Деньги»")
+        return [], [], PartnerTree(), []
+
+
+async def _plan_context(ctx, username: str) -> dict | None:
+    net = await _network(ctx, with_gids=False)
+    partner = net.directory.by_username(username or "")
+    if partner is None:
+        return None
+    _, _, tab = net.tab_ref(partner.name)
+    _, _, tree, products = await _load_money_snapshot(ctx, net.today)
+    visible = [(p.name, float(p.price or 0)) for p in products if getattr(p, "visible", True)]
+    return {
+        "partner": partner.name,
+        "today": net.today,
+        "tab": tab,
+        "products": visible or DEFAULT_PRODUCTS,
+        "downline": tree.downline(partner.name),
+        "store": _store(ctx),
+        "tz": _cfg(ctx).tz,
+    }
+
+
+def _save_plans_sheet(ctx, plans: list[dict]) -> None:
+    from .setup_sheet import Sheet
+    from .sheets import google_session
+    cfg = _cfg(ctx)
+    sid = _store(ctx).get_setting("sheet_id") or cfg.sheet_id
+    if not sid:
+        return
+    sync_plans_sheet(Sheet(google_session(cfg.service_account_file), sid), plans)
 
 
 async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_manager(ctx, update):
         return await _deny(update)
+    await update.effective_message.reply_text("Собираю итоги недели (Сб-Пт)...")
     net = await _network(ctx, with_gids=False)
-    await _send(ctx, update.effective_chat.id, weekly_text(net))
+    start, end = sat_fri_week(net.today)
+    nxt_start, _ = next_sat_fri_week(net.today)
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+    tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
+    turnovers = {s.name: compute_turnover(s.name, start, end, money_items, tree, unmatched) for s in net.reporting}
+    store = _store(ctx)
+    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
+    text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
+                                  net.main_url(), money_items=money_items)
+    await _send(ctx, update.effective_chat.id, text)
 
 
 async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -409,15 +490,20 @@ async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     partner = net.directory.by_username(update.effective_user.username or "")
     if partner is None:
         await update.effective_message.reply_text(
-            "Не нашла тебя на листе «Партнёры». Напиши Наталье Сергиенко (@Natalya_Sergienko) или Полине Кунегиной (@Polina_Kunegina) — они добавят.")
+            "Не нашёл тебя на листе «Партнёры». Напиши Наталье Сергиенко (@Natalya_Sergienko) или Полине Кунегиной (@Polina_Kunegina).")
         return
     stats = next((s for s in net.stats if s.name == partner.name), None)
     if stats is None:
         await update.effective_message.reply_text(
-            "Твоя вкладка ещё создаётся — загляни через час 🌿")
+            "Твоя вкладка ещё создаётся, загляни через час.")
         return
-    await _send(ctx, update.effective_chat.id,
-                render_partner_status(stats, net.today, net.tab_url(partner.name)))
+    sid, gid, tab = net.tab_ref(partner.name)
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+    turnover = compute_turnover(partner.name, net.today, net.today, money_items, tree, unmatched)
+    text = render_partner_daily(stats, tab, net.today, turnover, sid, gid, net.tab_url(partner.name))
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Заполнить план на неделю (/plan)", callback_data="plan:start")]])
+    await ctx.bot.send_message(update.effective_chat.id, text, parse_mode=ParseMode.HTML,
+                               reply_markup=markup, disable_web_page_preview=True)
 
 
 async def cmd_bindchat(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -800,7 +886,7 @@ async def job_morning(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("Пауза рассылок — утреннюю сводку не отправляю")
         return
     net = await _network(ctx)
-    texts = [morning_text(net)]
+    texts = [await _build_morning_text(ctx, net)]
     ids, missing = _manager_ids(ctx)
     if missing:
         log.warning("Руководители не нажали Start, сводку им не отправить: %s", missing)
@@ -812,8 +898,75 @@ async def job_morning(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 log.exception("Не удалось отправить сводку %s", chat_id)
 
 
+async def job_friday_remind(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Пятница 15:00: предупреждение партнёрам дозаполнить таблицу до 18:00 (неделя Сб-Пт)."""
+    cfg = _cfg(ctx)
+    if cfg.weekly_day is None or datetime.now(cfg.tz).weekday() != cfg.weekly_day:
+        return
+    if _paused(ctx):
+        return
+    store = _store(ctx)
+    net = await _network(ctx)
+    start, end = sat_fri_week(net.today)
+    chat = _partners_chat(ctx)
+    if chat:
+        chat_id, _, thread = chat.partition(":")
+        try:
+            await _send(ctx, int(chat_id),
+                        f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n"
+                        "До 18:00 МСК обновите в таблице касания и продажи. В 18:00 бот пришлёт каждому готовый отчёт "
+                        "для темы «План/факт» и кнопку для плана на следующую неделю (/plan).",
+                        int(thread) if thread else None)
+        except Exception:
+            log.exception("Не удалось отправить пятничное напоминание в чат")
+    for s in net.stats:
+        p = next((x for x in net.directory.partners if x.name == s.name), None)
+        found = store.user_by_username(p.username) if p and p.username else None
+        if not found or not found[1]:
+            continue
+        try:
+            await _send(ctx, found[0], render_friday_reminder(s.name, start, end, net.tab_url(s.name)))
+        except Exception:
+            log.exception("Не удалось отправить пятничное напоминание %s", s.name)
+
+
+async def job_partner_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Пятница 18:00: готовый недельный отчёт (Сб-Пт) каждому партнёру в личку + кнопка /plan."""
+    cfg = _cfg(ctx)
+    if cfg.weekly_day is None or datetime.now(cfg.tz).weekday() != cfg.weekly_day:
+        return
+    if _paused(ctx):
+        return
+    store = _store(ctx)
+    net = await _network(ctx)
+    start, end = sat_fri_week(net.today)
+    nxt_start, nxt_end = next_sat_fri_week(net.today)
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"Заполнить план ({week_label(nxt_start, nxt_end)})", callback_data="plan:start")
+    ]])
+    for s in net.stats:
+        p = next((x for x in net.directory.partners if x.name == s.name), None)
+        found = store.user_by_username(p.username) if p and p.username else None
+        if not found or not found[1]:
+            continue
+        _, _, tab = net.tab_ref(s.name)
+        turnover = compute_turnover(s.name, start, end, money_items, tree, unmatched)
+        report_msg = render_partner_weekly(s, tab, start, end, turnover, cur_plans.get(s.name), net.tab_url(s.name))
+        try:
+            await _send(ctx, found[0], report_msg)
+            await ctx.bot.send_message(
+                found[0],
+                f"Перешли отчёт выше в чат «План/факт» и заполни план на новую неделю ({week_label(nxt_start, nxt_end)}):",
+                reply_markup=markup,
+            )
+        except Exception:
+            log.exception("Не удалось отправить недельный отчёт партнёру %s", s.name)
+
+
 async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Четверг 15:00: итоги недели руководителям + снимок на листе «Итоги недели» для презентации."""
+    """Пятница 19:00: итоги недели Сб-Пт руководителям (с контролем «кто не заполнил») + снимок на лист «Итоги недели»."""
     cfg = _cfg(ctx)
     if cfg.weekly_day is None or datetime.now(cfg.tz).weekday() != cfg.weekly_day:
         return
@@ -826,7 +979,16 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await asyncio.to_thread(weekly_snapshot, cfg, net)
     except Exception:
         log.exception("Не удалось записать лист «Итоги недели»")
-    text = weekly_text(net)
+    start, end = sat_fri_week(net.today)
+    nxt_start, _ = next_sat_fri_week(net.today)
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+    tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
+    turnovers = {s.name: compute_turnover(s.name, start, end, money_items, tree, unmatched) for s in net.reporting}
+    store = _store(ctx)
+    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
+    text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
+                                  net.main_url(), money_items=money_items)
     for chat_id in _manager_ids(ctx)[0]:
         try:
             await _send(ctx, chat_id, text)
@@ -835,6 +997,9 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    cfg = _cfg(ctx)
+    if cfg.weekly_day is not None and datetime.now(cfg.tz).weekday() == cfg.weekly_day:
+        return  # в пятницу вместо обычного 18:30 идут 15:00 (напоминание) и 18:00 (недельный отчёт + /plan)
     if _paused(ctx):
         log.info("Пауза рассылок — вечерние напоминания не отправляю")
         return
@@ -843,12 +1008,17 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     chat = _partners_chat(ctx)
     if chat:
         chat_id, _, thread = chat.partition(":")
+        w_start, w_end = sat_fri_week(net.today)
         try:
-            await _send(ctx, int(chat_id), render_evening_chat(net.stats, net.today),
+            await _send(ctx, int(chat_id),
+                        f"Коллеги, вечернее напоминание ({week_label(w_start, w_end)}).\n"
+                        "Обновите в таблице сегодняшние касания, продажи и даты следующих шагов по клиентам "
+                        "(колонки времени ведут по желанию те, кто привык).",
                         int(thread) if thread else None)
         except Exception:
             log.exception("Не удалось отправить напоминание в чат")
     directory = net.directory
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     lines_by_tab = {}
     if _events_on(ctx):          # день мероприятия: отметить, кто пришёл
         from .events import evening_lines, parse_event_rows
@@ -864,15 +1034,15 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             log.exception("Мероприятия: не удалось собрать вечерние строки")
     for s in net.stats:
         extra = lines_by_tab.get(s.name) or []
-        if not needs_evening_ping(s) and not extra:
-            continue
         p = next((x for x in directory.partners if x.name == s.name), None)
         found = store.user_by_username(p.username) if p and p.username else None
         if not found or not found[1]:
             continue  # партнёр не нажал Start — написать первым бот не может
+        sid, gid, tab = net.tab_ref(s.name)
+        turnover = compute_turnover(s.name, net.today, net.today, money_items, tree, unmatched)
+        body = render_partner_daily(s, tab, net.today, turnover, sid, gid, net.tab_url(s.name))
         try:
-            await _send(ctx, found[0], "\n".join([render_partner_status(s, net.today, net.tab_url(s.name)),
-                                                  *extra]))
+            await _send(ctx, found[0], "\n".join([body, *extra]))
         except Exception:
             log.exception("Не удалось написать партнёру %s", s.name)
 
@@ -949,12 +1119,17 @@ def main() -> None:
     app.add_handler(CommandHandler("addpartner", cmd_addpartner))
     app.add_handler(CommandHandler("access", cmd_access))
     app.add_handler(CommandHandler("promote", cmd_promote))
+    app.add_handler(build_plan_handler(_plan_context, _save_plans_sheet))
     app.add_handler(CallbackQueryHandler(on_join_button, pattern=r"^join$"))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
                                    on_private_text))
 
     jq = app.job_queue
     jq.run_daily(job_morning, time=cfg.report_time.replace(tzinfo=cfg.tz), name="morning")
+    if cfg.friday_remind_time:
+        jq.run_daily(job_friday_remind, time=cfg.friday_remind_time.replace(tzinfo=cfg.tz), name="friday_remind")
+    if cfg.partner_weekly_time:
+        jq.run_daily(job_partner_weekly, time=cfg.partner_weekly_time.replace(tzinfo=cfg.tz), name="partner_weekly")
     jq.run_daily(job_weekly, time=cfg.weekly_time.replace(tzinfo=cfg.tz), name="weekly")
     if cfg.reminder_time:
         jq.run_daily(job_evening, time=cfg.reminder_time.replace(tzinfo=cfg.tz), name="evening")

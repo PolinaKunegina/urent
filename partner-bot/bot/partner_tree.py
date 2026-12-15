@@ -1,0 +1,566 @@
+"""Отчётная неделя Сб-Пт, первые/повторные касания, кликабельные ссылки на ячейки,
+дерево сети партнёров (по колонке «Наставник») и сводки по обороту.
+"""
+from __future__ import annotations
+
+import html
+import re
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from .money import MATCHED, Cash, _day, _num
+from .network import HORIZON, PartnerStats, _hours_line, _next_touch
+from .workbook import CLOSED_RE, COL_NEXT_DATE, EXCLUDED_RE, PartnerTab, col_letter
+
+
+def _e(s: str) -> str:
+    return html.escape(str(s or ""), quote=False)
+
+
+def fmt_rub(amount: float) -> str:
+    n = round(amount or 0)
+    return f"{n:,}".replace(",", " ") + " ₽"
+
+
+# ---------- неделя с субботы по пятницу ----------
+
+def sat_fri_week(d: date) -> tuple[date, date]:
+    """Отчётная неделя Сб-Пт, в которую попадает дата d."""
+    days_since_sat = (d.weekday() - 5) % 7
+    start = d - timedelta(days=days_since_sat)
+    return start, start + timedelta(days=6)
+
+
+def next_sat_fri_week(d: date) -> tuple[date, date]:
+    """Следующая отчётная неделя Сб-Пт после недели, в которой находится d."""
+    _, end = sat_fri_week(d)
+    nxt_start = end + timedelta(days=1)
+    return nxt_start, nxt_start + timedelta(days=6)
+
+
+def week_label(start: date, end: date) -> str:
+    return f"Сб {start:%d.%m} - Пт {end:%d.%m}"
+
+
+# ---------- касания: первые, повторные, запланированные ----------
+
+def count_touches(tab: PartnerTab, start: date, end: date) -> tuple[int, int]:
+    """(первые касания с новыми лидами, повторные касания) за период [start, end].
+
+    Первое касание = самая ранняя дата в истории касаний клиента.
+    Все остальные записи в истории клиента (2-е и далее) = повторные касания.
+    """
+    ex = re.compile(EXCLUDED_RE, re.I)
+    first_n, repeat_n = 0, 0
+    for c in tab.clients:
+        if c.status and ex.search(c.status):
+            continue
+        dated = sorted((t.when for t in c.touches if t.when))
+        if not dated:
+            continue
+        first_day = dated[0]
+        if start <= first_day <= end:
+            first_n += 1
+        for when in dated[1:]:
+            if start <= when <= end:
+                repeat_n += 1
+    return first_n, repeat_n
+
+
+def planned_repeat_touches(tab: PartnerTab, start: date, end: date) -> int:
+    """Сколько повторных касаний запланировано на период [start, end] по датам следующих шагов."""
+    ex, cl = re.compile(EXCLUDED_RE, re.I), re.compile(CLOSED_RE, re.I)
+    n = 0
+    for c in tab.clients:
+        if c.status and (ex.search(c.status) or cl.search(c.status)):
+            continue
+        nt = _next_touch(c, start)
+        if nt and start <= nt <= end:
+            n += 1
+    return n
+
+
+# ---------- кликабельные ссылки на конкретные ячейки ----------
+
+def cell_url(sheet_id: str, gid: int | None, col_idx: int, row: int) -> str:
+    if not sheet_id or gid is None or row <= 0:
+        return ""
+    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit#gid={gid}&range={col_letter(col_idx)}{row}"
+
+
+def no_touch_links(tab: PartnerTab | None, leads: list, sheet_id: str, gid: int | None) -> list[tuple[str, str]]:
+    col = tab.next_date_col if (tab and tab.next_date_col is not None) else COL_NEXT_DATE
+    return [(l.name, cell_url(sheet_id, gid, col, l.row)) for l in leads]
+
+
+# ---------- дерево сети по колонке «Наставник» ----------
+
+def parse_mentors(partners_rows: list[list]) -> dict[str, str]:
+    """Читает связки {партнёр: наставник} из листа «Партнёры» таблицы «Деньги»."""
+    if not partners_rows:
+        return {}
+    head = [str(c or "").strip().lower() for c in partners_rows[0]]
+    mentor_col = next((i for i, h in enumerate(head) if "наставник" in h), 7)
+    out: dict[str, str] = {}
+    for r in partners_rows[1:]:
+        if not r or not str(r[0] or "").strip():
+            continue
+        name = str(r[0]).strip()
+        mentor = str(r[mentor_col]).strip() if mentor_col < len(r) and r[mentor_col] is not None else ""
+        if mentor and mentor.lower() != name.lower():
+            out[name] = mentor
+    return out
+
+
+class PartnerTree:
+    def __init__(self, mentors: dict[str, str] | None = None):
+        self.mentors = dict(mentors or {})
+        self._children: dict[str, list[str]] = defaultdict(list)
+        self._canon: dict[str, str] = {}
+        for partner, mentor in self.mentors.items():
+            self._canon[partner.lower()] = partner
+            self._canon.setdefault(mentor.lower(), mentor)
+            self._children[mentor.lower()].append(partner)
+
+    @classmethod
+    def from_sheet_rows(cls, rows: list[list]) -> "PartnerTree":
+        return cls(parse_mentors(rows))
+
+    def downline(self, partner: str) -> list[str]:
+        """Все партнёры ниже в сетке (все линии, защита от циклов)."""
+        root = (partner or "").strip().lower()
+        if not root:
+            return []
+        seen = {root}
+        q = deque([root])
+        result: list[str] = []
+        while q:
+            cur = q.popleft()
+            for child in self._children.get(cur, []):
+                ck = child.lower()
+                if ck not in seen:
+                    seen.add(ck)
+                    result.append(child)
+                    q.append(ck)
+        return sorted(result)
+
+    def has_network(self, partner: str) -> bool:
+        return bool(self.downline(partner))
+
+
+# ---------- оборот: личный и по сетке ----------
+
+@dataclass
+class SaleLine:
+    product: str
+    count: int
+    unit_price: float
+    total: float
+
+
+@dataclass
+class TurnoverSummary:
+    partner: str
+    personal_lines: list[SaleLine] = field(default_factory=list)
+    personal_count: int = 0
+    personal_total: float = 0.0
+    has_network: bool = False
+    network_lines: list[SaleLine] = field(default_factory=list)
+    network_count: int = 0
+    network_total: float = 0.0
+    unmarked_cash: list[Cash] = field(default_factory=list)   # оплаты из кассы, не отмеченные в таблице
+
+
+def _aggregate_sales(rows: list[list], partners_set: set[str], start: date, end: date) -> tuple[list[SaleLine], int, float]:
+    """rows: строки вида [date, partner, product, amount, ...] (без заголовка)."""
+    by_prod: dict[str, list[float]] = defaultdict(list)
+    total_amount = 0.0
+    total_count = 0
+    for r in rows:
+        if len(r) < 4:
+            continue
+        day, partner, prod, amount = r[0], str(r[1] or "").strip(), str(r[2] or "").strip(), float(r[3] or 0)
+        if not isinstance(day, date) or not (start <= day <= end):
+            continue
+        if partner.lower() not in partners_set:
+            continue
+        if prod.lower() == "оргвзнос":
+            continue
+        by_prod[prod or "Без названия"].append(amount)
+        total_count += 1
+        total_amount += amount
+    lines = []
+    for prod, amounts in sorted(by_prod.items(), key=lambda kv: (-sum(kv[1]), kv[0])):
+        cnt = len(amounts)
+        tot = sum(amounts)
+        lines.append(SaleLine(prod, cnt, tot / cnt if cnt else 0.0, tot))
+    return lines, total_count, total_amount
+
+
+def compute_turnover(partner: str, start: date, end: date, money_items: list[list],
+                     tree: PartnerTree | None = None,
+                     unmatched_cash: list[Cash] | None = None) -> TurnoverSummary:
+    """Считает личный оборот и оборот сетки партнёра за [start, end].
+    money_items: строки с заголовком из money_rows() (или из листа «_расчёт» / «Сделки»+«Касса»).
+    """
+    data = money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items
+    p_lines, p_cnt, p_tot = _aggregate_sales(data, {partner.lower()}, start, end)
+    down = tree.downline(partner) if tree else []
+    n_lines, n_cnt, n_tot = _aggregate_sales(data, {x.lower() for x in down}, start, end) if down else ([], 0, 0.0)
+    unmarked = [
+        c for c in (unmatched_cash or [])
+        if c.partner and c.partner.lower() == partner.lower()
+        and start <= c.day <= end
+        and c.check != MATCHED
+        and (c.product or "").lower() != "оргвзнос"
+    ]
+    return TurnoverSummary(
+        partner=partner,
+        personal_lines=p_lines,
+        personal_count=p_cnt,
+        personal_total=p_tot,
+        has_network=bool(down),
+        network_lines=n_lines,
+        network_count=n_cnt,
+        network_total=n_tot,
+        unmarked_cash=unmarked,
+    )
+
+
+def parse_money_sheet_snapshot(sh, today: date) -> tuple[list[list], list[Cash], PartnerTree, list]:
+    """Читает готовый срез из таблицы «Деньги»:
+    - _расчёт!L1:R5000 (объединённый money_rows: дата, партнёр, продукт, сумма, ступень, ...)
+    - Касса!A1:M5000 (для подсказки о неотмеченных оплатах в кассе)
+    - Партнёры!A1:H400 (для дерева сети по колонке «Наставник»)
+    - Продукты!A1:H200 (для списка продуктов в /plan)
+    """
+    from .products import PRODUCTS_TAB, parse_products
+    raw_money = sh.get_values("'_расчёт'!L1:R5000")
+    money_items: list[list] = [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"]]
+    for r in raw_money[1:]:
+        if len(r) < 4:
+            continue
+        d = _day(r[0], today)
+        if not d:
+            continue
+        money_items.append([d, str(r[1] or "").strip(), str(r[2] or "").strip(), _num(r[3]) or 0.0,
+                            str(r[4] or "").strip() if len(r) > 4 else ""])
+
+    raw_cash = sh.get_values("'Касса'!A1:M5000")
+    unmatched: list[Cash] = []
+    for r in raw_cash[1:]:
+        if len(r) < 12:
+            continue
+        d = _day(r[0], today)
+        check = str(r[11] or "").strip()
+        if not d or check == MATCHED:
+            continue
+        prod = str(r[12] or r[3] or "").strip() if len(r) > 12 else str(r[3] or "").strip()
+        unmatched.append(Cash(
+            day=d,
+            payer=str(r[1] or "").strip(),
+            email=str(r[2] or "").strip(),
+            item=str(r[3] or "").strip(),
+            amount=_num(r[4]) or 0.0,
+            partner=str(r[9] or "").strip(),
+            source=str(r[10] or "").strip(),
+            check=check,
+            product=prod,
+        ))
+
+    partners_rows = sh.get_values("'Партнёры'!A1:H400")
+    tree = PartnerTree.from_sheet_rows(partners_rows)
+    products = parse_products(sh.get_values(f"'{PRODUCTS_TAB}'!A1:H200"))
+    return money_items, unmatched, tree, products
+
+
+# ---------- форматирование отчётов ----------
+
+def _format_sales_lines(lines: list[SaleLine]) -> list[str]:
+    out = []
+    for s in lines:
+        price_part = f" по {fmt_rub(s.unit_price)}" if s.count > 1 else ""
+        out.append(f"  - {_e(s.product)}: {s.count} шт{price_part} ({fmt_rub(s.total)})")
+    return out
+
+
+def _plan_vs_fact(fact: int | float, planned: int | float | None, rub: bool = False) -> str:
+    f_str = fmt_rub(fact) if rub else str(int(fact))
+    if planned is None:
+        return f_str
+    p_str = fmt_rub(planned) if rub else str(int(planned))
+    return f"{f_str} (план: {p_str})"
+
+
+def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
+                         turnover: TurnoverSummary | None = None,
+                         sheet_id: str = "", gid: int | None = None, tab_url: str = "") -> str:
+    """Ежедневный отчёт партнёру в личку (готов к пересылке в чат «План/факт» + кликабельные ссылки)."""
+    w_start, w_end = sat_fri_week(today)
+    first_d, rep_d = count_touches(tab, today, today) if tab else (0, 0)
+    first_w, rep_w = count_touches(tab, w_start, today) if tab else (0, 0)
+
+    out = [
+        f"<b>Отчёт за {today:%d.%m} ({_e(s.name)})</b>",
+        f"Неделя: {week_label(w_start, w_end)}",
+        f"1. Первых касаний с новыми лидами: <b>{first_d}</b> (за неделю: {first_w})",
+        f"2. Повторных касаний: <b>{rep_d}</b> (за неделю: {rep_w})",
+    ]
+    if turnover and turnover.personal_lines:
+        out.append(f"3. Личные продажи за сегодня: <b>{turnover.personal_count} шт</b> на <b>{fmt_rub(turnover.personal_total)}</b>")
+        out += _format_sales_lines(turnover.personal_lines)
+    else:
+        out.append("3. Личные продажи за сегодня: 0")
+
+    if turnover and turnover.has_network:
+        if turnover.network_lines:
+            out.append(f"4. Продажи в сетке за сегодня: <b>{turnover.network_count} шт</b> на <b>{fmt_rub(turnover.network_total)}</b>")
+            out += _format_sales_lines(turnover.network_lines)
+        else:
+            out.append("4. Продажи в сетке за сегодня: 0")
+
+    if s.today_fact and sum(s.today_fact.values()) > 0:
+        out.append(f"Время за сегодня: {_hours_line(s.today_fact)} ч")
+
+    # Служебный блок напоминания (ссылки на конкретные ячейки и неотмеченные оплаты)
+    reminders: list[str] = []
+    if s.no_touch:
+        reminders.append(f"Нет следующего шага на {HORIZON} дней ({len(s.no_touch)}):")
+        for name, url in no_touch_links(tab, s.no_touch[:15], sheet_id, gid):
+            reminders.append(f'  - <a href="{url}">{_e(name)}</a>' if url else f"  - {_e(name)}")
+        if len(s.no_touch) > 15:
+            reminders.append(f"  ... и ещё {len(s.no_touch) - 15}")
+    if turnover and turnover.unmarked_cash:
+        reminders.append("Прошли оплаты в кассе, отметь их в таблице:")
+        for c in turnover.unmarked_cash[:5]:
+            reminders.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
+    if reminders:
+        out += ["", "<b>Что обновить в таблице:</b>", *reminders]
+    if tab_url:
+        out += ["", f'<a href="{tab_url}">Открыть свою вкладку</a>']
+    return "\n".join(out)
+
+
+def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, end: date,
+                          turnover: TurnoverSummary | None = None, plan: dict | None = None,
+                          tab_url: str = "") -> str:
+    """Итоговый отчёт партнёру за неделю Сб-Пт (готовый текст для пересылки в чат «План/факт»)."""
+    first_w, rep_w = count_touches(tab, start, end) if tab else (0, 0)
+    p_first = plan.get("first_touches") if plan else None
+    p_rep = plan.get("repeat_touches") if plan else None
+    p_pers_tot = plan.get("personal_total") if plan else None
+    p_net_tot = plan.get("network_total") if plan else None
+
+    out = [
+        f"<b>Отчёт за неделю ({week_label(start, end)})</b>",
+        f"Партнёр: {_e(s.name)}",
+        "",
+        f"1. Первых касаний с новыми лидами: <b>{_plan_vs_fact(first_w, p_first)}</b>",
+        f"2. Повторных касаний за неделю: <b>{_plan_vs_fact(rep_w, p_rep)}</b>",
+    ]
+    if turnover and turnover.personal_lines:
+        out.append(f"3. Личные продажи: <b>{turnover.personal_count} шт</b>")
+        out += _format_sales_lines(turnover.personal_lines)
+        out.append(f"   Общая сумма личных продаж: <b>{_plan_vs_fact(turnover.personal_total, p_pers_tot, rub=True)}</b>")
+    else:
+        out.append(f"3. Личные продажи: <b>{_plan_vs_fact(0, p_pers_tot, rub=True) if p_pers_tot else '0'}</b>")
+
+    if turnover and turnover.has_network:
+        if turnover.network_lines:
+            out.append(f"4. Продажи в сетке: <b>{turnover.network_count} шт</b>")
+            out += _format_sales_lines(turnover.network_lines)
+            out.append(f"   Сумма продаж в сетке: <b>{_plan_vs_fact(turnover.network_total, p_net_tot, rub=True)}</b>")
+        else:
+            out.append(f"4. Продажи в сетке: <b>{_plan_vs_fact(0, p_net_tot, rub=True) if p_net_tot else '0'}</b>")
+
+    if s.week and sum(s.week.values()) > 0:
+        out.append(f"Время за неделю: {_hours_line(s.week)} ч")
+
+    if turnover and turnover.unmarked_cash:
+        out += ["", "Оплаты из кассы, которых пока нет в твоей вкладке:"]
+        for c in turnover.unmarked_cash[:5]:
+            out.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
+    if tab_url:
+        out += ["", f'<a href="{tab_url}">Открыть таблицу</a>']
+    return "\n".join(out)
+
+
+def render_friday_reminder(name: str, start: date, end: date, tab_url: str = "") -> str:
+    out = [
+        f"<b>{_e(name)}, закрываем неделю ({week_label(start, end)})</b>",
+        "До 18:00 МСК обнови в таблице касания и продажи за неделю.",
+        "В 18:00 пришлю готовый недельный отчёт (для чата «План/факт») и кнопку для плана на новую неделю.",
+    ]
+    if tab_url:
+        out.append(f'<a href="{tab_url}">Открыть свою вкладку</a>')
+    return "\n".join(out)
+
+
+def _aggregate_network_products(money_items: list[list], partners_set: set[str],
+                                start: date, end: date) -> tuple[list[SaleLine], int, float]:
+    data = money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items
+    return _aggregate_sales(data, partners_set, start, end)
+
+
+def _short_name(full_name: str) -> str:
+    """«Петрова Анна» -> «Петрова А.» для компактных списков в 1 строку."""
+    clean = re.sub(r"^🌱\s*", "", full_name).strip()
+    parts = clean.split()
+    return f"{parts[0]} {parts[1][0]}." if len(parts) >= 2 else clean
+
+
+def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
+                            today: date, money_items: list[list],
+                            sheet_url: str = "", errors: list[str] | None = None) -> str:
+    """Компактная утренняя сводка руководителям (влезает в 1 экран телефона, без списков имён клиентов)."""
+    y = today - timedelta(days=1)
+    w_start, w_end = sat_fri_week(y)
+    p_set = {s.name.lower() for s in stats}
+
+    y_first = y_rep = w_first = w_rep = 0
+    worked = []
+    silent = []
+    for s in stats:
+        tab = tabs_by_name.get(s.name)
+        fy, ry = count_touches(tab, y, y) if tab else (0, 0)
+        fw, rw = count_touches(tab, w_start, y) if tab else (0, 0)
+        y_first += fy
+        y_rep += ry
+        w_first += fw
+        w_rep += rw
+        t_y = compute_turnover(s.name, y, y, money_items)
+        has_hours = bool(s.yesterday_fact and sum(s.yesterday_fact.values()) > 0)
+        if fy or ry or t_y.personal_count or has_hours:
+            worked.append((s, fy, ry, t_y, has_hours))
+        else:
+            silent.append(_short_name(s.label))
+
+    _, y_sales_cnt, y_sales_sum = _aggregate_network_products(money_items, p_set, y, y)
+    w_prod_lines, w_sales_cnt, w_sales_sum = _aggregate_network_products(money_items, p_set, w_start, y)
+
+    out = [
+        f"<b>Сводка по сети за {y:%d.%m}</b> ({week_label(w_start, w_end)})",
+        f"Партнёров: <b>{len(stats)}</b> | Работали вчера: <b>{len(worked)}</b> из {len(stats)}",
+        f"Вчера: 1-х касаний <b>{y_first}</b> | повт. <b>{y_rep}</b> | продаж <b>{y_sales_cnt} шт</b> ({fmt_rub(y_sales_sum)})",
+        f"С начала недели: 1-х <b>{w_first}</b> | повт. <b>{w_rep}</b> | продаж <b>{w_sales_cnt} шт</b> ({fmt_rub(w_sales_sum)})",
+    ]
+
+    if w_prod_lines:
+        out += ["", "<b>Продажи с начала недели по продуктам:</b>"]
+        out += _format_sales_lines(w_prod_lines)
+
+    out += ["", f"<b>Активность за {y:%d.%m}:</b>"]
+    if worked:
+        for s, fy, ry, t_y, has_hours in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
+            parts = [f"1-е: {fy}", f"повт: {ry}"]
+            if t_y.personal_count:
+                parts.append(f"продаж: {t_y.personal_count} ({fmt_rub(t_y.personal_total)})")
+            if has_hours:
+                parts.append(f"время: {_hours_line(s.yesterday_fact)} ч")
+            out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
+    else:
+        out.append("  никто не внёс касания и продажи")
+
+    active_tot = sum(len(s.active) for s in stats)
+    no_touch_tot = sum(len(s.no_touch) for s in stats)
+    by_nt = sorted((s for s in stats if s.no_touch), key=lambda s: -len(s.no_touch))
+    if by_nt:
+        top = [f"{_e(_short_name(s.label))} ({len(s.no_touch)})" for s in by_nt[:5]]
+        rest = by_nt[5:]
+        if rest:
+            top.append(f"ещё {len(rest)} партн. ({sum(len(s.no_touch) for s in rest)})")
+        out += ["", f"<b>Без шага на {HORIZON} дн.</b> ({no_touch_tot} из {active_tot}): " + ", ".join(top)]
+    else:
+        out += ["", f"<b>Без шага на {HORIZON} дн.:</b> 0 (у всех клиентов шаг запланирован)"]
+
+    if silent:
+        out += ["", f"<b>Не обновляли таблицу ({len(silent)}):</b> {_e(', '.join(silent))}"]
+
+    empty = [_short_name(s.label) for s in stats if not s.active and not s.closed]
+    if empty:
+        out.append(f"<b>Пустая вкладка ({len(empty)}):</b> {_e(', '.join(empty))}")
+
+    for err in errors or []:
+        out += ["", f"Ошибка: {_e(err)}"]
+    if sheet_url:
+        out += ["", f'<a href="{sheet_url}">Открыть сводку в таблице</a>']
+    return "\n".join(out)
+
+
+def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
+                           start: date, end: date,
+                           turnovers: dict[str, TurnoverSummary],
+                           plans_by_partner: dict[str, dict] | None = None,
+                           next_plans_by_partner: dict[str, dict] | None = None,
+                           sheet_url: str = "",
+                           money_items: list[list] | None = None) -> str:
+    """Компактная недельная сводка руководителям за неделю Сб-Пт."""
+    plans_by_partner = plans_by_partner or {}
+    next_plans_by_partner = next_plans_by_partner or {}
+
+    tot_first = tot_rep = tot_sales_cnt = 0
+    tot_sales_sum = 0.0
+    active_rows = []
+    not_filled_table = []
+    not_filled_plan = []
+
+    for s in stats:
+        tab = tabs_by_name.get(s.name)
+        f_n, r_n = count_touches(tab, start, end) if tab else (0, 0)
+        t = turnovers.get(s.name)
+        p_cnt = t.personal_count if t else 0
+        p_sum = t.personal_total if t else 0.0
+        tot_first += f_n
+        tot_rep += r_n
+        tot_sales_cnt += p_cnt
+        tot_sales_sum += p_sum
+        if s.name not in next_plans_by_partner:
+            not_filled_plan.append(_short_name(s.label))
+        if f_n == 0 and r_n == 0 and p_cnt == 0 and not (t and t.network_total > 0):
+            not_filled_table.append(_short_name(s.label))
+        else:
+            active_rows.append((s, f_n, r_n, t, plans_by_partner.get(s.name)))
+
+    out = [
+        f"<b>Итоги недели по сети ({week_label(start, end)})</b>",
+        f"Партнёров: <b>{len(stats)}</b> | Заполнили неделю: <b>{len(active_rows)}</b> из {len(stats)}",
+        f"Первых касаний: <b>{tot_first}</b> | Повторных касаний: <b>{tot_rep}</b>",
+        f"Продаж по сети: <b>{tot_sales_cnt} шт</b> на <b>{fmt_rub(tot_sales_sum)}</b>",
+    ]
+
+    if money_items:
+        prod_lines, _, _ = _aggregate_network_products(money_items, {s.name.lower() for s in stats}, start, end)
+        if prod_lines:
+            out += ["", "<b>По продуктам за неделю:</b>"]
+            out += _format_sales_lines(prod_lines)
+
+    out += ["", "<b>Активные за неделю:</b>"]
+    if active_rows:
+        for s, f_n, r_n, t, pl in sorted(active_rows, key=lambda x: (-(x[3].personal_total if x[3] else 0), -(x[1] + x[2]), x[0].name)):
+            f_str = f"{f_n}/{pl['first_touches']}" if pl else str(f_n)
+            r_str = f"{r_n}/{pl['repeat_touches']}" if pl else str(r_n)
+            parts = [f"1-е: {f_str}", f"повт: {r_str}"]
+            if t and t.personal_count:
+                p_txt = f"{t.personal_count} ({fmt_rub(t.personal_total)})"
+                if pl and pl.get("personal_total"):
+                    p_txt += f" из {fmt_rub(pl['personal_total'])}"
+                parts.append(f"продаж: {p_txt}")
+            else:
+                parts.append("продаж: 0")
+            if t and t.has_network:
+                parts.append(f"сетка: {fmt_rub(t.network_total)}")
+            if s.week and sum(s.week.values()) > 0:
+                parts.append(f"время: {_hours_line(s.week)} ч")
+            out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
+    else:
+        out.append("  за неделю никто не внёс касания и продажи")
+
+    out += ["", "<b>Контроль заполнения:</b>"]
+    out.append(f"Не обновили таблицу ({len(not_filled_table)}): " +
+               (_e(", ".join(not_filled_table)) if not_filled_table else "все заполнили"))
+    out.append(f"Не сдали план на новую неделю ({len(not_filled_plan)}): " +
+               (_e(", ".join(not_filled_plan)) if not_filled_plan else "все сдали"))
+    if sheet_url:
+        out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
+    return "\n".join(out)

@@ -1,0 +1,224 @@
+"""Тесты для отчётной недели Сб-Пт, первых/повторных касаний, кликабельных ссылок,
+дерева наставников, оборота по сетке и недельных планов (/plan). Имена вымышленные."""
+from datetime import date, datetime, timedelta, timezone
+
+from bot.admin_api import clear_ref_cache, lookup_referrers
+from bot.money import MATCHED, Cash, keep_partner_marks
+from bot.network import compute_partner
+from bot.partner_tree import (PartnerTree, cell_url, compute_turnover, count_touches,
+                              next_sat_fri_week, no_touch_links, parse_mentors,
+                              planned_repeat_touches, render_managers_morning,
+                              render_managers_weekly, render_partner_daily,
+                              render_partner_weekly, sat_fri_week, week_label)
+from bot.partners import Partner
+from bot.sheets import Lead, Touch
+from bot.store import Store
+from bot.weekly_plan import aggregate_downline_plans, plans_sheet_rows, render_plan_message
+from bot.workbook import DayPlan, PartnerTab
+
+
+def test_sat_fri_week_boundaries():
+    # 2026-12-12 = суббота, 2026-12-18 = пятница
+    sat = date(2026, 12, 12)
+    fri = date(2026, 12, 18)
+    for offset in range(7):
+        d = sat + timedelta(days=offset)
+        assert sat_fri_week(d) == (sat, fri)
+        assert next_sat_fri_week(d) == (date(2026, 12, 19), date(2026, 12, 25))
+    assert week_label(sat, fri) == "Сб 12.12 - Пт 18.12"
+
+
+def test_count_touches_and_planned_repeats():
+    w_start, w_end = date(2026, 12, 12), date(2026, 12, 18)
+    nxt_start, nxt_end = date(2026, 12, 19), date(2026, 12, 25)
+    tab = PartnerTab(
+        name="Петрова Анна",
+        next_date_col=4,
+        clients=[
+            # Новый лид на этой неделе + 1 повторное касание на этой же неделе + шаг на следующую неделю
+            Lead(row=5, number="1", name="Котова Вера", next_date=date(2026, 12, 20),
+                 touches=[Touch(1, date(2026, 12, 13), ""), Touch(2, date(2026, 12, 15), "")]),
+            # Старый лид (1-е касание до недели) + 2 повторных касания в этой неделе
+            Lead(row=6, number="2", name="Лисина Ада", next_date=date(2026, 12, 22),
+                 touches=[Touch(1, date(2026, 12, 1), ""), Touch(2, date(2026, 12, 14), ""),
+                          Touch(3, date(2026, 12, 16), "")]),
+            # Отказ — не учитывается
+            Lead(row=7, number="3", name="Гусев Семён", status="Отказ", next_date=date(2026, 12, 21),
+                 touches=[Touch(1, date(2026, 12, 15), "")]),
+            # Закрытый клиент — не идёт в план повторных касаний
+            Lead(row=8, number="4", name="Ильин Олег", status="Оплатил 280", next_date=date(2026, 12, 21),
+                 touches=[Touch(1, date(2026, 12, 12), "")]),
+        ],
+    )
+    first_n, rep_n = count_touches(tab, w_start, w_end)
+    assert (first_n, rep_n) == (2, 3)
+    assert planned_repeat_touches(tab, nxt_start, nxt_end) == 2
+
+
+def test_clickable_cell_links():
+    tab = PartnerTab(name="Петрова Анна", next_date_col=4)
+    lead = Lead(row=12, number="1", name="Жуков Илья")
+    url = cell_url("SHEET123", 999, 4, 12)
+    assert url == "https://docs.google.com/spreadsheets/d/SHEET123/edit#gid=999&range=E12"
+    assert no_touch_links(tab, [lead], "SHEET123", 999) == [("Жуков Илья", url)]
+
+
+def test_partner_tree_and_mentor_column_preservation():
+    old = [
+        ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram", "Где ведётся", "Наставник"],
+        ["Петрова Анна", "", True, "1", "", "", "вкладка", ""],
+        ["Орлов Пётр", "", False, "2", "", "", "вкладка", "Петрова Анна"],
+        ["Новикова Дарья", "", False, "3", "", "", "вкладка", "Орлов Пётр"],
+    ]
+    ps = [Partner("Петрова Анна"), Partner("Орлов Пётр"), Partner("Новикова Дарья")]
+    kept = keep_partner_marks(old, ps, {}, {"Петрова Анна": "u1", "Орлов Пётр": "u2", "Новикова Дарья": "u3"})
+    mentors = parse_mentors(kept)
+    assert mentors == {"Орлов Пётр": "Петрова Анна", "Новикова Дарья": "Орлов Пётр"}
+
+    tree = PartnerTree(mentors)
+    assert tree.downline("Петрова Анна") == ["Новикова Дарья", "Орлов Пётр"]
+    assert tree.has_network("Петрова Анна") is True
+    assert tree.has_network("Новикова Дарья") is False
+
+    # Защита от циклов
+    cyc = PartnerTree({"А": "Б", "Б": "А"})
+    assert cyc.downline("А") == ["Б"]
+
+
+def test_turnover_and_reports():
+    start, end = date(2026, 12, 12), date(2026, 12, 18)
+    tree = PartnerTree({"Орлов Пётр": "Петрова Анна"})
+    money_items = [
+        ["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+        [date(2026, 12, 14), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+        [date(2026, 12, 15), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+        [date(2026, 12, 16), "Петрова Анна", "Оргвзнос", 1500, "оргвзнос"],
+        [date(2026, 12, 17), "Орлов Пётр", "Пакет ментора", 95000, "пакет"],
+    ]
+    unmatched = [
+        Cash(date(2026, 12, 15), "Сидоров Иван", item="Книга ЛУ", amount=5000,
+             partner="Петрова Анна", check="⚠ деньги пришли, у партнёра пусто", product="Книга ЛУ"),
+        Cash(date(2026, 12, 15), "Уже Отмечен", item="Книга ЛУ", amount=5000,
+             partner="Петрова Анна", check=MATCHED, product="Книга ЛУ"),
+    ]
+    t_anna = compute_turnover("Петрова Анна", start, end, money_items, tree, unmatched)
+    assert t_anna.personal_count == 2 and t_anna.personal_total == 10000
+    assert t_anna.has_network is True and t_anna.network_count == 1 and t_anna.network_total == 95000
+    assert len(t_anna.unmarked_cash) == 1
+
+    tab_anna = PartnerTab(
+        name="Петрова Анна", next_date_col=4,
+        clients=[Lead(row=5, number="1", name="Котова Вера",
+                      touches=[Touch(1, date(2026, 12, 14), "")])],
+        days={date(2026, 12, 15): DayPlan(date(2026, 12, 15), {}, {})},
+    )
+    st_anna = compute_partner(tab_anna, date(2026, 12, 15))
+    daily = render_partner_daily(st_anna, tab_anna, date(2026, 12, 15), t_anna, "SID", 77, "https://tab")
+    assert "Сб 12.12 - Пт 18.12" in daily
+    assert "Время за сегодня" not in daily          # 0 часов — не показываем новичкам
+    assert "range=E5" in daily                      # кликабельная ссылка на ячейку
+    assert "Сидоров Иван" in daily                  # подсказка про оплату в кассе
+
+    weekly = render_partner_weekly(
+        st_anna, tab_anna, start, end, t_anna,
+        plan={"first_touches": 5, "repeat_touches": 10, "personal_total": 20000, "network_total": 100000},
+    )
+    assert "Отчёт за неделю (Сб 12.12 - Пт 18.12)" in weekly
+    assert "10 000 ₽ (план: 20 000 ₽)" in weekly
+    assert "95 000 ₽ (план: 100 000 ₽)" in weekly
+
+    tab_orlov = PartnerTab(name="Орлов Пётр", clients=[])
+    st_orlov = compute_partner(tab_orlov, end)
+    mgr = render_managers_weekly(
+        [st_anna, st_orlov],
+        {"Петрова Анна": tab_anna, "Орлов Пётр": tab_orlov},
+        start, end,
+        {"Петрова Анна": t_anna, "Орлов Пётр": compute_turnover("Орлов Пётр", start, end, money_items, tree)},
+        next_plans_by_partner={"Петрова Анна": {"partner": "Петрова Анна"}},
+        money_items=money_items,
+    )
+    assert "По продуктам за неделю:" in mgr
+    assert "Книга ЛУ" in mgr
+    assert "Не сдали план на новую неделю (1): Орлов П." in mgr
+    assert "105 000 ₽" in mgr
+
+
+def test_compact_morning_report_no_client_name_wall():
+    today = date(2026, 12, 15)   # вторник, вчера = пн 14.12, неделя = Сб 12.12 - Пт 18.12
+    clients_yulia = [Lead(row=5 + i, number=str(i + 1), name=f"Клиент {i}",
+                          touches=[Touch(1, date(2026, 12, 1), "")])
+                     for i in range(30)]
+    tab_yulia = PartnerTab(name="Петрова Анна", clients=clients_yulia)
+    tab_sergey = PartnerTab(
+        name="Орлов Пётр",
+        clients=[Lead(row=5, number="1", name="Активный Лид", next_date=date(2026, 12, 18),
+                      touches=[Touch(1, date(2026, 12, 14), "привлечение", 40)])],
+        days={date(2026, 12, 14): DayPlan(date(2026, 12, 14), {}, {"attract": 0.7})},
+    )
+    tab_lena = PartnerTab(name="Новикова Дарья", clients=[])
+    tabs = [tab_yulia, tab_sergey, tab_lena]
+    st_list = [compute_partner(t, today) for t in tabs]
+    tabs_by_name = {t.name: t for t in tabs}
+    money_items = [
+        ["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+        [date(2026, 12, 13), "Орлов Пётр", "Книга ЛУ", 5000, "вход"],
+        [date(2026, 12, 14), "Орлов Пётр", "Пакет ментора", 95000, "пакет"],
+    ]
+    text = render_managers_morning(st_list, tabs_by_name, today, money_items, "https://sheet")
+    assert "<b>Сводка по сети за 14.12</b> (Сб 12.12 - Пт 18.12)" in text
+    assert "Продажи с начала недели по продуктам:" in text
+    assert "Петрова А. (30)" in text
+    assert "Клиент 0" not in text
+    assert "Клиент 29" not in text
+    assert "Не обновляли таблицу (2):" in text
+    assert len(text) < 1500
+
+
+def test_weekly_plans_store_and_downline_aggregation(tmp_path):
+    store = Store(str(tmp_path / "bot.db"))
+    plan_child = {
+        "week_start": "2026-12-19",
+        "week_end": "2026-12-25",
+        "partner": "Орлов Пётр",
+        "first_touches": 8,
+        "repeat_touches": 12,
+        "personal_sales": [{"product": "Книга ЛУ", "count": 3, "price": 5000, "total": 15000}],
+        "personal_total": 15000,
+        "network_sales": [],
+        "network_total": 0,
+        "updated_at": "18.12.2026 18:05",
+    }
+    store.save_weekly_plan(plan_child)
+    loaded = store.get_weekly_plan("2026-12-19", "Орлов Пётр")
+    assert loaded["first_touches"] == 8 and loaded["personal_total"] == 15000
+
+    down_items, down_tot = aggregate_downline_plans(store.get_weekly_plans("2026-12-19"), ["Орлов Пётр"])
+    assert down_tot == 15000 and down_items[0]["count"] == 3
+
+    msg = render_plan_message(loaded)
+    assert "План на неделю (Сб 19.12 - Пт 25.12)" in msg
+    assert "15 000 ₽" in msg
+
+    rows = plans_sheet_rows(store.get_weekly_plans("2026-12-19"))
+    assert rows[0][0] == "Неделя (Сб-Пт)" and rows[1][1] == "Орлов Пётр" and rows[1][5] == 15000
+
+
+def test_admin_fresh_ref_lookup_picks_up_manual_transfer():
+    clear_ref_cache()
+
+    class FakeAdmin:
+        def __init__(self):
+            self.calls = 0
+
+        def referrer(self, email: str):
+            self.calls += 1
+            return {"name": "Наставник 1" if self.calls == 1 else "Наставник 2", "email": "m@ex.com"}
+
+    adm = FakeAdmin()
+    now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone(timedelta(hours=3)))
+    r1 = lookup_referrers(adm, {"buyer@ex.com"}, now=now, fresh=False)
+    r2 = lookup_referrers(adm, {"buyer@ex.com"}, now=now + timedelta(minutes=5), fresh=False)
+    r3 = lookup_referrers(adm, {"buyer@ex.com"}, now=now + timedelta(minutes=5), fresh=True)
+    assert r1["buyer@ex.com"]["name"] == "Наставник 1"
+    assert r2["buyer@ex.com"]["name"] == "Наставник 1"     # из кэша
+    assert r3["buyer@ex.com"]["name"] == "Наставник 2"     # fresh=True подхватил ручной перенос

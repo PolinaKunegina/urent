@@ -29,7 +29,7 @@ MATCHED = "✓ есть у партнёра"     # оплата нашлась �
 LEADS_HEAD = ["Дата первого касания", "Партнёр", "Режим", "Клиент", "Откуда пришёл", "С мероприятия",
               "Статус сейчас"]
 VISITS_HEAD = ["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"]
-PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram", "Где ведётся"]
+PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram", "Где ведётся", "Наставник"]
 PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
                  "Показывать партнёрам", "Ступень", "Комментарий"]
 MONTH_HEAD = ["Партнёр", "Режим", "Ключевой", "Месяц", "Продаж, шт", "Сумма, ₽", "Лидов",
@@ -410,7 +410,8 @@ def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict
         r = marks.get(name, [])
         key = r[2] if len(r) > 2 else False
         key = key is True or str(key).upper() in ("TRUE", "ИСТИНА", "1", "✓")
-        return key, (r[3] if len(r) > 3 else "")
+        mentor = str(r[7]).strip() if len(r) > 7 and r[7] is not None else ""
+        return key, (r[3] if len(r) > 3 else ""), mentor
 
     rows, seen = [PARTNERS_HEAD], set()
 
@@ -419,8 +420,8 @@ def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict
         if not name or k in seen:
             return
         seen.add(k)
-        key, line = mark(name)
-        rows.append([name, mode, key, line, link, tg, where])
+        key, line, mentor = mark(name)
+        rows.append([name, mode, key, line, link, tg, where, mentor])
 
     for p in partners:
         where = "архив" if p.archived else ("вкладка" if links.get(p.name) else "нет вкладки")

@@ -31,6 +31,19 @@ CREATE TABLE IF NOT EXISTS purchases (      -- покупки клиентов: 
     book TEXT, tab TEXT, client TEXT, product TEXT, day TEXT,
     PRIMARY KEY (book, tab, client, product)
 );
+CREATE TABLE IF NOT EXISTS weekly_plans (
+    week_start TEXT,
+    week_end TEXT,
+    partner TEXT,
+    first_touches INTEGER DEFAULT 0,
+    repeat_touches INTEGER DEFAULT 0,
+    personal_sales_json TEXT DEFAULT '[]',
+    personal_total REAL DEFAULT 0,
+    network_sales_json TEXT DEFAULT '[]',
+    network_total REAL DEFAULT 0,
+    updated_at TEXT,
+    PRIMARY KEY (week_start, partner)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -122,3 +135,60 @@ class Store:
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO purchases(book, tab, client, product, day) VALUES (?,?,?,?,?)",
                                 rows)
+
+    # ---------- планы на неделю (Сб-Пт) ----------
+
+    def save_weekly_plan(self, plan: dict) -> None:
+        import json
+        with self.db:
+            self.db.execute(
+                "INSERT INTO weekly_plans(week_start, week_end, partner, first_touches, repeat_touches, "
+                "personal_sales_json, personal_total, network_sales_json, network_total, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(week_start, partner) DO UPDATE SET "
+                "week_end=excluded.week_end, first_touches=excluded.first_touches, "
+                "repeat_touches=excluded.repeat_touches, personal_sales_json=excluded.personal_sales_json, "
+                "personal_total=excluded.personal_total, network_sales_json=excluded.network_sales_json, "
+                "network_total=excluded.network_total, updated_at=excluded.updated_at",
+                (plan["week_start"], plan["week_end"], plan["partner"],
+                 int(plan.get("first_touches", 0)), int(plan.get("repeat_touches", 0)),
+                 json.dumps(plan.get("personal_sales", []), ensure_ascii=False),
+                 float(plan.get("personal_total", 0)),
+                 json.dumps(plan.get("network_sales", []), ensure_ascii=False),
+                 float(plan.get("network_total", 0)),
+                 plan.get("updated_at", "")),
+            )
+
+    def _row_to_plan(self, r) -> dict:
+        import json
+        return {
+            "week_start": r[0],
+            "week_end": r[1],
+            "partner": r[2],
+            "first_touches": r[3],
+            "repeat_touches": r[4],
+            "personal_sales": json.loads(r[5] or "[]"),
+            "personal_total": r[6],
+            "network_sales": json.loads(r[7] or "[]"),
+            "network_total": r[8],
+            "updated_at": r[9] or "",
+        }
+
+    def get_weekly_plan(self, week_start: str, partner: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT week_start, week_end, partner, first_touches, repeat_touches, "
+            "personal_sales_json, personal_total, network_sales_json, network_total, updated_at "
+            "FROM weekly_plans WHERE week_start=? AND partner=?",
+            (week_start, partner),
+        ).fetchone()
+        return self._row_to_plan(row) if row else None
+
+    def get_weekly_plans(self, week_start: str | None = None) -> list[dict]:
+        q = ("SELECT week_start, week_end, partner, first_touches, repeat_touches, "
+             "personal_sales_json, personal_total, network_sales_json, network_total, updated_at "
+             "FROM weekly_plans")
+        if week_start:
+            rows = self.db.execute(q + " WHERE week_start=? ORDER BY partner", (week_start,)).fetchall()
+        else:
+            rows = self.db.execute(q + " ORDER BY week_start DESC, partner").fetchall()
+        return [self._row_to_plan(r) for r in rows]

@@ -84,16 +84,21 @@ class Admin:
 
 
 _REF_CACHE: dict[str, tuple[dict | None, datetime]] = {}
-REF_TTL = timedelta(hours=12)
+REF_TTL = timedelta(minutes=30)         # короткий кэш, чтобы подхватывать ручные переносы клиентов в админке
 REF_DAYS = 120                          # реферера ищем только у свежих оплат — старые уже посчитаны
 
 
-def lookup_referrers(admin: "Admin", emails: set[str], now: datetime | None = None) -> dict[str, dict | None]:
-    """Рефереры по почтам покупателей, с кэшем на 12 часов. Нет прав на сеть — пусто, без ошибки."""
+def clear_ref_cache() -> None:
+    _REF_CACHE.clear()
+
+
+def lookup_referrers(admin: "Admin", emails: set[str], now: datetime | None = None,
+                     fresh: bool = False) -> dict[str, dict | None]:
+    """Рефереры по почтам покупателей, с коротким кэшем (30 мин) или принудительной перепроверкой (fresh=True)."""
     now = now or datetime.now(MSK)
     out = {}
     for e in sorted(emails):
-        hit = _REF_CACHE.get(e)
+        hit = None if fresh else _REF_CACHE.get(e)
         if hit and now - hit[1] < REF_TTL:
             out[e] = hit[0]
             continue
@@ -162,7 +167,8 @@ def purchase_to_cash(item: dict, directory=None) -> Cash | None:
                 STATUS.get(status, status), number.lstrip("№"), partner, "админка", product=title)
 
 
-def admin_cash(admin: Admin, directory=None, since: date | None = None, today: date | None = None) -> list[Cash]:
+def admin_cash(admin: Admin, directory=None, since: date | None = None, today: date | None = None,
+               fresh_refs: bool = False) -> list[Cash]:
     items = admin.purchases()
     today = today or datetime.now(MSK).date()
     need = set()
@@ -171,7 +177,7 @@ def admin_cash(admin: Admin, directory=None, since: date | None = None, today: d
         _, email = _person(it.get("client"))
         if day and today - day <= timedelta(days=REF_DAYS) and email and not (it.get("partner") or it.get("referrer")):
             need.add(email)
-    refs = lookup_referrers(admin, need) if need else {}
+    refs = lookup_referrers(admin, need, fresh=fresh_refs) if need else {}
     out = []
     for it in items:
         _, email = _person(it.get("client"))

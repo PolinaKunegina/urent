@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, merge_cash, parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
+from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, PARTNERS_HEAD, merge_cash, parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
                     cash_values, deals_values, funnel_deals, funnel_leads, keep_manual_visits,
                     keep_partner_marks, mark_later, money_rows, month_values, parse_tracker_money,
                     reconcile, visits_values, _txt)
@@ -130,9 +130,9 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
             plan_names = parse_plan_names(Sheet(session, plan_id).get_values("A1:Z300"))
         except Exception as exc:
             warnings.append(f"Таблица планирования не прочитана для «Денег» ({exc.__class__.__name__})")
-    partners_old = sh.get_values("'Партнёры'!A1:G400")
+    partners_old = sh.get_values("'Партнёры'!A1:H400")
     prow = keep_partner_marks(partners_old, d.partners, modes, links, plan_names, cash)
-    _write(sh, "Партнёры", prow, 7)
+    _write(sh, "Партнёры", prow, len(PARTNERS_HEAD))
     marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
                                                                for p in rep], money_rows(deals, cash, products)), 9)

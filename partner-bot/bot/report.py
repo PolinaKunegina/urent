@@ -56,6 +56,14 @@ class Network:
                 return sheet_url(b.sheet_id, b.gids[partner])
         return ""
 
+    def tab_ref(self, partner: str) -> tuple[str, int | None, object | None]:
+        """(sheet_id, gid, PartnerTab) для партнёра."""
+        for b in self.books:
+            tab = next((t for t in b.tabs if t.name == partner), None)
+            if tab is not None or partner in b.gids:
+                return b.sheet_id, b.gids.get(partner), tab
+        return "", None, None
+
     @property
     def reporting(self) -> list[PartnerStats]:
         """Партнёры для отчётов руководителям: режимы «Профессиональный» и «Бизнес-хобби».
@@ -198,15 +206,15 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
 
 
 def weekly_snapshot(cfg: Config, net: Network, session=None) -> None:
-    """Снимок недели на лист «Итоги недели» — из него готовят презентацию к пятнице."""
-    from datetime import timedelta
+    """Снимок недели Сб-Пт на лист «Итоги недели»."""
+    from .partner_tree import sat_fri_week, week_label
     session = session or google_session(cfg.service_account_file)
-    start, end = net.today - timedelta(days=7), net.today - timedelta(days=1)
+    start, end = sat_fri_week(net.today)
     stamp = datetime.now(cfg.tz).strftime("%d.%m.%Y %H:%M")
     for b in net.books:
         mine = [s for s in net.reporting if s.sandbox == b.sandbox]
         write_summary(session, b.sheet_id, summary_rows(mine), stamp, tab="Итоги недели",
-                      title=f"Итоги недели {start:%d.%m}–{end:%d.%m} (снимок, часы за 7 дней)")
+                      title=f"Итоги недели {week_label(start, end)} (снимок)")
 
 
 def morning_text(net: Network) -> str:
