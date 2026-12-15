@@ -156,7 +156,7 @@ def update_purchases(seen: list[tuple], book: str, tabs: list, today: date) -> l
     for t in tabs:
         for c in t.clients:
             prod = (c.product or "").strip()
-            if prod and (book, t.name, c.name, prod) not in have:
+            if prod and re.search(PURCHASE_RE, c.status or "", re.I) and (book, t.name, c.name, prod) not in have:
                 new.append((book, t.name, c.name, prod, today.isoformat()))
     return new
 

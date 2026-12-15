@@ -256,3 +256,35 @@ def test_far_step_color_migration_updates_old_red_and_adds_purple():
         {"booleanRule": {"condition": {"values": [{"userEnteredValue": '=AND($B5<>"";$E5>TODAY()+14)'}]}}},
     ]
     assert far_step_color_requests(tab, 42, migrated_rules, ";") == []
+
+
+def test_plan_handler_callbacks_are_callable_coroutines():
+    import inspect
+    from bot.weekly_plan import build_plan_handler
+
+    conv = build_plan_handler(lambda *a: None, lambda *a: None)
+    handlers = list(conv.entry_points) + [h for hs in conv.states.values() for h in hs] + list(conv.fallbacks)
+    assert handlers
+    for h in handlers:
+        assert callable(h.callback), f"Handler callback is not callable: {h}"
+        assert inspect.iscoroutinefunction(h.callback), f"Handler callback is not async function: {h}"
+
+
+def test_target_product_without_payment_status_not_counted_as_deal_or_purchase():
+    from bot.money import Products, funnel_deals
+    from bot.products import Product, update_purchases
+
+    tab = PartnerTab(
+        name="Петрова Анна",
+        clients=[
+            Lead(row=5, number="1", name="Целевой Клиент", status="Новый контакт", product="Пакет ментора",
+                 touches=[Touch(1, date(2026, 12, 14), "")]),
+            Lead(row=6, number="2", name="Купивший Клиент", status="Купил Книгу ЛУ", product="Книга ЛУ",
+                 touches=[Touch(1, date(2026, 12, 14), "")]),
+        ],
+    )
+    prods = Products([Product("Пакет ментора", 125000.0, stage="пакет"), Product("Книга ЛУ", 5000.0, stage="вход")])
+    deals = funnel_deals([tab], {}, prods, date(2026, 12, 15))
+    assert [(d.client, d.product) for d in deals] == [("Купивший Клиент", "Книга ЛУ")]
+    purchases = update_purchases([], "B", [tab], date(2026, 12, 15))
+    assert [(c, p) for _, _, c, p, _ in purchases] == [("Купивший Клиент", "Книга ЛУ")]

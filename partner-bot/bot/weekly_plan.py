@@ -27,7 +27,7 @@ PLANS_HEAD = [
 ]
 DEFAULT_PRODUCTS = [
     ("Книга ЛУ", 5000.0),
-    ("Пакет ментора", 95000.0),
+    ("Пакет ментора", 125000.0),
     ("Пакет Старшего Ментора", 280000.0),
     ("Пакет Ведущего Ментора", 650000.0),
 ]
@@ -415,7 +415,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             return await _ask_network_or_confirm(update.effective_chat.id, ctx)
         return await _add_qty(update.effective_chat.id, ctx, prefix, int(rest[0]))
 
-    async def on_qty_text(prefix: str):
+    def on_qty_text(prefix: str):
         async def _handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
             n = parse_int(update.effective_message.text)
             if not n or n <= 0:

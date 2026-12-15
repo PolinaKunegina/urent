@@ -194,7 +194,7 @@ def funnel_deals(tabs: list, modes: dict, products: Products, today: date,
     deals = []
     for t in tabs:
         for c in t.clients:
-            if not re.search(r"купил|оплатил", c.status or "", re.I) and not getattr(c, "product", ""):
+            if not re.search(r"купил|оплатил", c.status or "", re.I):
                 continue
             prod = _product_for(c, products)
             if not prod:
