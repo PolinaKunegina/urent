@@ -148,6 +148,8 @@ def test_compact_morning_report_no_client_name_wall():
     clients_yulia = [Lead(row=5 + i, number=str(i + 1), name=f"Клиент {i}",
                           touches=[Touch(1, date(2026, 12, 1), "")])
                      for i in range(30)]
+    clients_yulia.append(Lead(row=40, number="31", name="Отложенный Лид",
+                              status="Новый контакт", next_date=today + timedelta(days=20)))
     tab_yulia = PartnerTab(name="Петрова Анна", clients=clients_yulia)
     tab_sergey = PartnerTab(
         name="Орлов Пётр",
@@ -167,9 +169,11 @@ def test_compact_morning_report_no_client_name_wall():
     text = render_managers_morning(st_list, tabs_by_name, today, money_items, "https://sheet")
     assert "<b>Сводка по сети за 14.12</b> (Сб 12.12 - Пт 18.12)" in text
     assert "Продажи с начала недели по продуктам:" in text
-    assert "Петрова А. (30)" in text
+    assert "Просрочка / нет шага</b> (30 из 32): Петрова А. (30)" in text
+    assert "Отодвинуты >14 дн.</b> (фиолетовые, 1): Петрова А. (1)" in text
     assert "Клиент 0" not in text
     assert "Клиент 29" not in text
+    assert "Отложенный Лид" not in text
     assert "Не обновляли таблицу (2):" in text
     assert len(text) < 1500
 
@@ -222,3 +226,33 @@ def test_admin_fresh_ref_lookup_picks_up_manual_transfer():
     assert r1["buyer@ex.com"]["name"] == "Наставник 1"
     assert r2["buyer@ex.com"]["name"] == "Наставник 1"     # из кэша
     assert r3["buyer@ex.com"]["name"] == "Наставник 2"     # fresh=True подхватил ручной перенос
+
+
+def test_far_step_color_migration_updates_old_red_and_adds_purple():
+    import json
+    from bot.setup_sheet import far_step_color_requests
+
+    tab = PartnerTab(name="Петрова Анна", status_col=8, next_date_col=4)
+    old_rules = [
+        {
+            "booleanRule": {
+                "condition": {
+                    "type": "CUSTOM_FORMULA",
+                    "values": [{"userEnteredValue": '=AND($B5<>"";$E5>TODAY()+7)'}],
+                }
+            }
+        }
+    ]
+    reqs = far_step_color_requests(tab, 42, old_rules, ";")
+    raw = json.dumps(reqs, ensure_ascii=False)
+    assert '"updateConditionalFormatRule"' in raw
+    assert 'OR($E5=\\"\\";$E5<TODAY())' in raw
+    assert '"addConditionalFormatRule"' in raw
+    assert '$E5>TODAY()+14' in raw
+
+    # Повторный прогон при уже обновлённых правилах не делает лишних запросов
+    migrated_rules = [
+        {"booleanRule": {"condition": {"values": [{"userEnteredValue": '=AND($B5<>"";OR($E5="";$E5<TODAY()))'}]}}},
+        {"booleanRule": {"condition": {"values": [{"userEnteredValue": '=AND($B5<>"";$E5>TODAY()+14)'}]}}},
+    ]
+    assert far_step_color_requests(tab, 42, migrated_rules, ";") == []

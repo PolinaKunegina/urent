@@ -507,6 +507,76 @@ def refresh_status_lists(sh: Sheet, tabs: list, gids: dict) -> int:
     return len(reqs)
 
 
+def far_step_color_requests(tab, gid: int, existing_rules: list[dict], sep: str) -> list[dict]:
+    """Переводит правило красной подсветки с >7 дней на просрочку/пусто и добавляет фиолетовую для >14 дней."""
+    from .workbook import (CLIENT_ROWS, COL_NAME, FIRST_ROW, HEADER_ROW, PURPLE_BG, PURPLE_TEXT,
+                           RED_BG, RED_TEXT, purple_rule_formula, red_rule_formula)
+    if tab.status_col is None or tab.next_date_col is None:
+        return []
+    nd, st = col_letter(tab.next_date_col), col_letter(tab.status_col)
+
+    def rng(c):
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+                "startColumnIndex": c, "endColumnIndex": c + 1}
+
+    ranges = [rng(COL_NAME), rng(tab.next_date_col)]
+    reqs: list[dict] = []
+    has_purple = False
+    for idx, rule in enumerate(existing_rules or []):
+        vals = rule.get("booleanRule", {}).get("condition", {}).get("values") or []
+        formula = str(vals[0].get("userEnteredValue", "")) if vals else ""
+        low = formula.lower()
+        if "today()+14" in low:
+            has_purple = True
+        elif "today()+7" in low:
+            reqs.append({"updateConditionalFormatRule": {
+                "sheetId": gid,
+                "index": idx,
+                "rule": {
+                    "ranges": ranges,
+                    "booleanRule": {
+                        "condition": {"type": "CUSTOM_FORMULA",
+                                      "values": [{"userEnteredValue": red_rule_formula(nd, st, sep)}]},
+                        "format": {"backgroundColor": RED_BG,
+                                   "textFormat": {"foregroundColor": RED_TEXT, "bold": True}},
+                    },
+                },
+            }})
+    if not has_purple:
+        reqs.append({"addConditionalFormatRule": {"index": 0, "rule": {
+            "ranges": ranges,
+            "booleanRule": {
+                "condition": {"type": "CUSTOM_FORMULA",
+                              "values": [{"userEnteredValue": purple_rule_formula(nd, st, sep)}]},
+                "format": {"backgroundColor": PURPLE_BG,
+                           "textFormat": {"foregroundColor": PURPLE_TEXT, "bold": True}},
+            },
+        }}})
+    return reqs
+
+
+def ensure_far_step_color(sh: Sheet, tabs: list, gids: dict) -> int:
+    """Один раз на вкладку: красная подсветка только за просрочку/пусто, фиолетовая — за шаг дальше 14 дней."""
+    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,conditionalFormats)"}, timeout=30)
+    r.raise_for_status()
+    rules_by_gid = {x["properties"]["sheetId"]: x.get("conditionalFormats", [])
+                    for x in r.json().get("sheets", [])}
+    reqs: list[dict] = []
+    updated = 0
+    sep = sh.sep()
+    for t in tabs:
+        gid = gids.get(t.name)
+        if gid is None:
+            continue
+        tab_reqs = far_step_color_requests(t, gid, rules_by_gid.get(gid, []), sep)
+        if tab_reqs:
+            reqs += tab_reqs
+            updated += 1
+    if reqs:
+        sh.batch(reqs)
+    return updated
+
+
 def ensure_pause_status(sh: Sheet, tabs: list, gids: dict) -> int:
     """Один раз на вкладку: статус «Лид на паузе», если его правила ещё нет."""
     r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties.sheetId,conditionalFormats.booleanRule.condition)"},

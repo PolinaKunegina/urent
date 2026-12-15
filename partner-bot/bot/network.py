@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from .workbook import CLOSED_RE, EXCLUDED_RE, PAUSE_RE, PROCESS_NAMES, PROCESSES, RESULT_CATS, PartnerTab
+from .workbook import CLOSED_RE, EXCLUDED_RE, FAR_HORIZON, PAUSE_RE, PROCESS_NAMES, PROCESSES, RESULT_CATS, PartnerTab
 from .sheets import Lead
 
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
@@ -43,7 +43,8 @@ class PartnerStats:
     sandbox: bool
     active: list[Lead] = field(default_factory=list)
     closed: list[Lead] = field(default_factory=list)
-    no_touch: list[Lead] = field(default_factory=list)      # нет касания в ближайшие 7 дней
+    no_touch: list[Lead] = field(default_factory=list)      # просрочен или не задан следующий шаг (красный)
+    far_touch: list[Lead] = field(default_factory=list)     # отодвинут дальше 14 дней, не на паузе (фиолетовый)
     touch_today: list[Lead] = field(default_factory=list)
     touch_tomorrow: list[Lead] = field(default_factory=list)
     fact_days: int = 0                                       # дней с фактом из последних 7
@@ -86,8 +87,10 @@ def compute_partner(tab: PartnerTab, today: date) -> PartnerStats:
         ps.active.append(l)
         nt = _next_touch(l, today)
         paused = bool(l.status and re.search(PAUSE_RE, l.status, re.I))
-        if nt is None or nt < today or (nt > today + timedelta(days=HORIZON) and not paused):
-            ps.no_touch.append(l)                       # на паузе с датой возврата впереди — не красный
+        if nt is None or nt < today:
+            ps.no_touch.append(l)                       # красный: шаг не задан или дата уже прошла
+        elif nt > today + timedelta(days=FAR_HORIZON) and not paused:
+            ps.far_touch.append(l)                      # фиолетовый: активный лид отодвинут >14 дней
         if nt == today:
             ps.touch_today.append(l)
         elif nt == today + timedelta(days=1):

@@ -15,10 +15,10 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_filter_views, ensure_pause_status, refresh_status_lists, migrate_statuses, header_note_requests, ensure_structure, expand_history,
-                          fix_touch_columns,
-                          guide_is_current,
-                          refresh_stage_criteria,
+from .setup_sheet import (Sheet, backfill_history, ensure_event_status, ensure_far_step_color,
+                          ensure_filter_views, ensure_pause_status, refresh_status_lists,
+                          migrate_statuses, header_note_requests, ensure_structure, expand_history,
+                          fix_touch_columns, guide_is_current, refresh_stage_criteria,
                           repair_month_block, rewrite_guide, sync_modes, upgrade_contact, write_summary)
 from .sheets import fetch_xlsx, google_session, parse_partners
 from .workbook import parse_partner_tabs
@@ -190,6 +190,10 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
                     ensure_pause_status(sh, [t for t in b.tabs if t.name not in moved], b.gids)
                 except Exception:
                     log.exception("Не удалось добавить статус «Лид на паузе» в таблицу %s", b.sheet_id)
+                try:
+                    ensure_far_step_color(sh, [t for t in b.tabs if t.name not in moved], b.gids)
+                except Exception:
+                    log.exception("Не удалось обновить цвета подсветки шага в таблице %s", b.sheet_id)
             if upgraded or (b.sheet_id not in _GUIDE_CHECKED and not guide_is_current(sh, b.sandbox)):
                 rewrite_guide(sh, sandbox=b.sandbox)   # инструкция — под новые колонки и новый текст
             _GUIDE_CHECKED.add(b.sheet_id)

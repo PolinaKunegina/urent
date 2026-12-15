@@ -91,13 +91,14 @@ def test_compute_partner():
                                           "Сегодня Тест"]
     assert [l.name for l in s.touch_today] == ["Сегодня Тест"]
     assert [l.name for l in s.closed] == ["Ильин Олег"]
-    assert [l.name for l in s.no_touch] == ["Лисина Ада", "Жуков Илья", "Белых Ян"]
+    assert [l.name for l in s.no_touch] == ["Жуков Илья", "Белых Ян"]
+    assert [l.name for l in s.far_touch] == []
     assert [l.name for l in s.touch_tomorrow] == ["Соколова Ия"]
     assert s.fact_days == 2 and s.window == 7
     assert s.week == {"attract": 2.5, "warmup": 3, "close": 1}
     assert s.today_fact == {"attract": 1, "warmup": 0, "close": 0}
     assert s.tomorrow_plan == {"attract": 2, "warmup": 2, "close": 0}
-    assert s.activity == round(100 * (2 / 7 + 3 / 6) / 2)
+    assert s.activity == round(100 * (2 / 7 + 4 / 6) / 2)
 
 
 def test_activity_first_days_only_counts_since_start():
@@ -109,8 +110,8 @@ def test_activity_first_days_only_counts_since_start():
 def test_morning_report():
     text = render_morning(list(stats().values()), TODAY, "https://sheet")
     assert "Партнёров: <b>3</b>" in text
-    assert "без касания в ближайшие 7 дней: <b>3</b>" in text
-    assert "<b>Петрова Анна</b> (3): Лисина Ада, Жуков Илья, Белых Ян" in text
+    assert "без касания в ближайшие 7 дней: <b>2</b>" in text
+    assert "<b>Петрова Анна</b> (2): Жуков Илья, Белых Ян" in text
     assert "Ещё не внесли клиентов: Новикова Дарья" in text
     assert "<b>Петрова Анна</b>: привлечение 1,5 (2), 3 чел. · прогрев 1 (1), 2 чел. · закрытие 0 (0)" in text
     assert "Не заполнили факт: Новикова Дарья, Орлов Пётр" in text
@@ -124,7 +125,7 @@ def test_weekly_and_summary():
     assert "на человека: привлечение 0,8 ч/чел · прогрев 1,5 ч/чел" in w
     rows = summary_rows(st)
     anna = next(r for r in rows if r[0] == "Петрова Анна")
-    assert anna[2:6] == [6, 3, 50, 2] and anna[6:9] == [2.5, 3, 1] and anna[9:12] == [3, 2, 0]
+    assert anna[2:6] == [6, 2, 67, 2] and anna[6:9] == [2.5, 3, 1] and anna[9:12] == [3, 2, 0]
 
 
 def test_evening_texts():
@@ -132,7 +133,7 @@ def test_evening_texts():
     chat = render_evening_chat(list(st.values()), TODAY)
     assert "Пока нет минут за сегодня: Новикова Дарья, Орлов Пётр" in chat
     p = render_partner_status(st["Петрова Анна"], TODAY, "https://tab")
-    assert "Нет касания в ближайшие 7 дней (3)" in p and "Соколова Ия" in p
+    assert "Нет касания в ближайшие 7 дней (2)" in p and "Соколова Ия" in p
     assert "Факт за сегодня: привлечение 1 · прогрев 0 · закрытие 0 ч" in p
     assert "План на завтра: привлечение 2" in p and "https://tab" in p
     assert "Сегодня по плану:\n  • Сегодня Тест — пригласить на кинотренинг" in p
@@ -167,7 +168,8 @@ def test_layout_and_formulas():
     assert "HYPERLINK" not in json.dumps(grid, ensure_ascii=False)
     assert grid[4][PLAN_COL0] == "2026-11-03" and grid[62][PLAN_COL0] == "2026-12-31"
     reqs = json.dumps(partner_tab_format_requests(42, service_email="bot@x"), ensure_ascii=False)
-    assert 'OR($E5=\\"\\";$E5<TODAY();AND($E5>TODAY()+7;NOT(REGEXMATCH(LOWER($I5);\\"пауз\\"))))' in reqs
+    assert 'OR($E5=\\"\\";$E5<TODAY())' in reqs
+    assert '$E5>TODAY()+14' in reqs
     assert "=$AA5=TODAY()+1" in reqs and "DATE_IS_VALID" in reqs and "=$AA5>TODAY()" in reqs
     assert 'AND($G5<>\\"\\";$H5=\\"\\")' in reqs and '"Прогрев"' in reqs
     assert '"note": "Не обязательно.' in reqs
@@ -528,7 +530,8 @@ def test_paused_lead_not_red_while_return_date_ahead():
         Lead(8, "", "Жуков Илья", status="Новый контакт", next_date=today + timedelta(days=90)),
     ])
     ps = compute_partner(tab, today)
-    assert [l.name for l in ps.no_touch] == ["Орлов Пётр", "Лисина Ада", "Жуков Илья"]
+    assert [l.name for l in ps.no_touch] == ["Орлов Пётр", "Лисина Ада"]
+    assert [l.name for l in ps.far_touch] == ["Жуков Илья"]
     assert len(ps.active) == 4
 
 

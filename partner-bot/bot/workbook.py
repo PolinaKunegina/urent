@@ -123,7 +123,8 @@ def new_leads_in_month(tab, today: date) -> int:
 
 SERVICE_TABS = {"Оглавление", "Сводка", "Партнёры", "Инструкция", "Итоги недели", "Планы на неделю"}
 
-HINT_CLIENTS = ("Жёлтое заполняете вы, остальное — само. Красный — нет шага на 7 дней, серый — лид на паузе, "
+HINT_CLIENTS = ("Жёлтое заполняете вы, остальное — само. Красный — шаг не задан или просрочен, "
+                "фиолетовый — шаг отодвинут дальше 14 дней, серый — лид на паузе, "
                 "оранжевый — выберите продукт. Наведите на заголовок колонки — подсказка.")
 HINT_HOURS = ("Факт и людей считает таблица из минут у клиентов. Вы пишете план в голубой строке (завтра) "
               "и «Факт: что сделал(а)» в зелёной (сегодня). Серые цифры — уже назначенные шаги будущих дней.")
@@ -335,8 +336,23 @@ def col_letter(idx: int) -> str:
 YELLOW = {"red": 1.0, "green": 0.976, "blue": 0.85}
 HEAD_BG = {"red": 0.93, "green": 0.93, "blue": 0.93}
 PLAN_BG = {"red": 0.89, "green": 0.94, "blue": 0.99}
+FAR_HORIZON = 14
 RED_BG = {"red": 0.957, "green": 0.8, "blue": 0.8}
 RED_TEXT = {"red": 0.6, "green": 0.0, "blue": 0.0}
+PURPLE_BG = {"red": 0.92, "green": 0.87, "blue": 0.98}
+PURPLE_TEXT = {"red": 0.42, "green": 0.16, "blue": 0.65}
+
+
+def red_rule_formula(nd: str, st: str, sep: str) -> str:
+    """Красный: шаг не назначен или дата уже прошла (просрочка)."""
+    return fx(f'=AND($B{FIRST_ROW}<>"",NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{EXCLUDED_RE}|{CLOSED_RE}")),'
+              f'OR(${nd}{FIRST_ROW}="",${nd}{FIRST_ROW}<TODAY()))', sep)
+
+
+def purple_rule_formula(nd: str, st: str, sep: str) -> str:
+    """Фиолетовый: активный лид (не на паузе) отодвинут дальше чем на 14 дней."""
+    return fx(f'=AND($B{FIRST_ROW}<>"",NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{EXCLUDED_RE}|{CLOSED_RE}|{PAUSE_RE}")),'
+              f'${nd}{FIRST_ROW}>TODAY()+{FAR_HORIZON})', sep)
 TODAY_BG = {"red": 0.85, "green": 0.93, "blue": 0.83}
 MONTH_BG = {"red": 0.99, "green": 0.95, "blue": 0.8}
 FACT_BG = {"red": 0.85, "green": 0.94, "blue": 0.83}
@@ -574,9 +590,8 @@ def partner_tab_format_requests(sheet_id: int, sep: str = ";", service_email: st
 
     h0, f0 = HEADER_ROW - 1, FIRST_ROW - 1
     nd, st, pl = col_letter(COL_NEXT_DATE), col_letter(COL_STATUS), col_letter(PLAN_COL0)
-    no_step = fx(f'=AND($B{FIRST_ROW}<>"",NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{EXCLUDED_RE}|{CLOSED_RE}")),'
-                 f'OR(${nd}{FIRST_ROW}="",${nd}{FIRST_ROW}<TODAY(),'
-                 f'AND(${nd}{FIRST_ROW}>TODAY()+7,NOT(REGEXMATCH(LOWER(${st}{FIRST_ROW}),"{PAUSE_RE}")))))', sep)
+    no_step = red_rule_formula(nd, st, sep)
+    far_step = purple_rule_formula(nd, st, sep)
     reqs = [
         {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {
             "frozenRowCount": HEADER_ROW, "frozenColumnCount": 2}},
@@ -625,10 +640,15 @@ def partner_tab_format_requests(sheet_id: int, sep: str = ";", service_email: st
                             "format": {"backgroundColor": RED_BG,
                                        "textFormat": {"foregroundColor": RED_TEXT, "bold": True}}}}}},
         {"addConditionalFormatRule": {"index": 1, "rule": {
+            "ranges": [rng(f0, last, COL_NAME, COL_NAME + 1), rng(f0, last, COL_NEXT_DATE, COL_NEXT_DATE + 1)],
+            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": far_step}]},
+                            "format": {"backgroundColor": PURPLE_BG,
+                                       "textFormat": {"foregroundColor": PURPLE_TEXT, "bold": True}}}}}},
+        {"addConditionalFormatRule": {"index": 2, "rule": {
             "ranges": [rng(f0, last, PLAN_COL0, PLAN_COL0 + plan_w)],
             "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [
                 {"userEnteredValue": f"=${pl}{FIRST_ROW}=TODAY()"}]}, "format": {"backgroundColor": TODAY_BG}}}}},
-        {"addConditionalFormatRule": {"index": 2, "rule": {
+        {"addConditionalFormatRule": {"index": 3, "rule": {
             "ranges": [rng(f0, last, PLAN_COL0, PLAN_COL0 + plan_w)],
             "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [
                 {"userEnteredValue": f"=${pl}{FIRST_ROW}=TODAY()+1"}]}, "format": {"backgroundColor": TOMORROW_BG}}}}},

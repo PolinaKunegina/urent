@@ -326,7 +326,7 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
     # Служебный блок напоминания (ссылки на конкретные ячейки и неотмеченные оплаты)
     reminders: list[str] = []
     if s.no_touch:
-        reminders.append(f"Нет следующего шага на {HORIZON} дней ({len(s.no_touch)}):")
+        reminders.append(f"Просрочен или не задан следующий шаг ({len(s.no_touch)}):")
         for name, url in no_touch_links(tab, s.no_touch[:15], sheet_id, gid):
             reminders.append(f'  - <a href="{url}">{_e(name)}</a>' if url else f"  - {_e(name)}")
         if len(s.no_touch) > 15:
@@ -470,9 +470,18 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         rest = by_nt[5:]
         if rest:
             top.append(f"ещё {len(rest)} партн. ({sum(len(s.no_touch) for s in rest)})")
-        out += ["", f"<b>Без шага на {HORIZON} дн.</b> ({no_touch_tot} из {active_tot}): " + ", ".join(top)]
+        out += ["", f"<b>Просрочка / нет шага</b> ({no_touch_tot} из {active_tot}): " + ", ".join(top)]
     else:
-        out += ["", f"<b>Без шага на {HORIZON} дн.:</b> 0 (у всех клиентов шаг запланирован)"]
+        out += ["", "<b>Просрочка / нет шага:</b> 0 (у всех клиентов шаг в сроке)"]
+
+    far_tot = sum(len(s.far_touch) for s in stats)
+    by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
+    if by_far:
+        top_far = [f"{_e(_short_name(s.label))} ({len(s.far_touch)})" for s in by_far[:5]]
+        rest_far = by_far[5:]
+        if rest_far:
+            top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
+        out.append(f"<b>Отодвинуты >14 дн.</b> (фиолетовые, {far_tot}): " + ", ".join(top_far))
 
     if silent:
         out += ["", f"<b>Не обновляли таблицу ({len(silent)}):</b> {_e(', '.join(silent))}"]
@@ -561,6 +570,14 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
                (_e(", ".join(not_filled_table)) if not_filled_table else "все заполнили"))
     out.append(f"Не сдали план на новую неделю ({len(not_filled_plan)}): " +
                (_e(", ".join(not_filled_plan)) if not_filled_plan else "все сдали"))
+    far_tot = sum(len(s.far_touch) for s in stats)
+    by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
+    if by_far:
+        top_far = [f"{_e(_short_name(s.label))} ({len(s.far_touch)})" for s in by_far[:5]]
+        rest_far = by_far[5:]
+        if rest_far:
+            top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
+        out.append(f"Отодвинуты >14 дн. (фиолетовые, {far_tot}): " + ", ".join(top_far))
     if sheet_url:
         out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
     return "\n".join(out)
