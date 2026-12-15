@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from .modes import REPORTING
 
 MONEY_TABS = ["Дашборд", "Сделки", "Касса", "Лиды", "Посещения", "Посещаемость", "По месяцам",
-              "Партнёры", "Продукты", "_расчёт"]
+              "Партнёры", "Сеть", "Продукты", "_расчёт"]
 DEALS_HEAD = ["Дата", "Партнёр", "Режим", "Клиент", "Продукт", "Ступень", "Цена по справочнику, ₽",
               "Пришло, ₽", "Откуда сумма", "Сверка", "Дальше купил", "№ покупки", "Вкладка партнёра"]
 CASH_HEAD = ["Дата оплаты", "Плательщик", "Почта", "Товар", "Сумма, ₽", "Деньгами, ₽", "Баллами, ₽",
@@ -30,6 +30,11 @@ LEADS_HEAD = ["Дата первого касания", "Партнёр", "Ре�
               "Статус сейчас"]
 VISITS_HEAD = ["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"]
 PARTNERS_HEAD = ["Партнёр", "Режим", "Ключевой", "Линия от Кира", "Вкладка", "Telegram", "Где ведётся", "Наставник"]
+NETWORK_TAB = "Сеть"
+NETWORK_LINES = 6
+NETWORK_HEAD = ["Линия 1", "Линия 2", "Линия 3", "Линия 4", "Линия 5", "Линия 6",
+                "Партнёр", "Линия", "Режим", "Продаж за период, шт", "Личный оборот, ₽", "Оборот с веткой, ₽"]
+NETWORK_ROOTS = {"воликов кир", "кир воликов", "кир"}
 PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
                  "Показывать партнёрам", "Ступень", "Комментарий"]
 MONTH_HEAD = ["Партнёр", "Режим", "Ключевой", "Месяц", "Продаж, шт", "Сумма, ₽", "Лидов",
@@ -440,6 +445,184 @@ def keep_partner_marks(old: list[list], partners: list, modes: dict, links: dict
             add(name, r[1] if len(r) > 1 else "", r[4] if len(r) > 4 else "", r[5] if len(r) > 5 else "",
                 r[6] if len(r) > 6 and r[6] else "добавлен вручную")
     return rows
+
+
+def _net_norm(s) -> str:
+    return re.sub(r"\s+", " ", str(s or "").strip().lower()).replace("ё", "е")
+
+
+def _parse_line(v) -> int | None:
+    m = re.search(r"\d+", str(v or ""))
+    return int(m[0]) if m else None
+
+
+def network_chain_values(partners_rows: list[list], sep: str) -> list[list]:
+    """Лист «Сеть»: цепочка Линия 1..6 + формулы продаж, личного оборота и оборота ветки за период Дашборда."""
+    from .workbook import col_letter, fx
+
+    if not partners_rows:
+        return [NETWORK_HEAD]
+
+    head = [_net_norm(c) for c in partners_rows[0]]
+    name_col = next((i for i, h in enumerate(head) if "партнер" in h), 0)
+    mode_col = next((i for i, h in enumerate(head) if "режим" in h), 1)
+    line_col = next((i for i, h in enumerate(head) if "линия" in h), 3)
+    mentor_col = next((i for i, h in enumerate(head) if "наставник" in h), 7)
+
+    def cell(row: list, idx: int) -> str:
+        return str(row[idx]).strip() if idx < len(row) and row[idx] is not None else ""
+
+    canon: dict[str, str] = {}
+    mentor_of: dict[str, str] = {}
+    line_of: dict[str, int | None] = {}
+    records: list[tuple[str, str, str, int | None]] = []
+
+    for r in partners_rows[1:]:
+        name = cell(r, name_col)
+        k = _net_norm(name)
+        if not name or k in canon:
+            continue
+        canon[k] = name
+        mode = cell(r, mode_col)
+        declared_line = _parse_line(cell(r, line_col))
+        mentor_raw = cell(r, mentor_col)
+        if mentor_raw and _net_norm(mentor_raw) != k:
+            mentor_of[k] = mentor_raw
+        line_of[k] = declared_line
+        records.append((name, k, mode, declared_line))
+
+    built: list[tuple[list[str], str, int | None, str]] = []
+    for name, k, mode, declared_line in records:
+        if k in NETWORK_ROOTS:
+            built.append(([""] * NETWORK_LINES, name, 0, mode))
+            continue
+
+        chain = [name]
+        seen = {k}
+        reached_root = False
+        cur_mentor = mentor_of.get(k, "")
+        while cur_mentor:
+            mk = _net_norm(cur_mentor)
+            if mk in NETWORK_ROOTS:
+                reached_root = True
+                break
+            if mk in seen:
+                break
+            chain.append(canon.get(mk, cur_mentor.strip()))
+            seen.add(mk)
+            cur_mentor = mentor_of.get(mk, "")
+
+        chain.reverse()
+
+        start_idx = 0
+        eff_line: int | None = None
+        if reached_root:
+            start_idx = 0
+            eff_line = len(chain)
+        elif declared_line is not None and declared_line >= 1:
+            eff_line = declared_line
+            start_idx = max(0, eff_line - len(chain))
+        else:
+            anchor = next(
+                ((i, line_of[_net_norm(p)]) for i, p in enumerate(chain)
+                 if (line_of.get(_net_norm(p)) or 0) >= 1),
+                None,
+            )
+            if anchor is not None:
+                i, anc_line = anchor
+                start_idx = max(0, anc_line - 1 - i)
+                eff_line = start_idx + len(chain)
+            elif len(chain) > 1:
+                start_idx = 0
+                eff_line = len(chain)
+
+        slots = [""] * NETWORK_LINES
+        if eff_line is not None:
+            for offset, person in enumerate(chain):
+                idx = start_idx + offset
+                if 0 <= idx < NETWORK_LINES:
+                    slots[idx] = person
+
+        built.append((slots, name, eff_line, mode))
+
+    built.sort(key=lambda item: (
+        0 if item[0][0] else (1 if any(item[0]) else 2),
+        tuple(_net_norm(s) for s in item[0]),
+        _net_norm(item[1]),
+    ))
+
+    rows: list[list] = [NETWORK_HEAD]
+    for row_idx, (slots, name, eff_line, mode) in enumerate(built, start=2):
+        sales_f = fx(
+            f"=COUNTIFS('_расчёт'!$M:$M,$G{row_idx},'_расчёт'!$L:$L,\">=\"&Дашборд!$K$3,"
+            f"'_расчёт'!$L:$L,\"<=\"&Дашборд!$L$3,'_расчёт'!$N:$N,\"<>Оргвзнос\")",
+            sep,
+        )
+        personal_f = fx(
+            f"=SUMIFS('_расчёт'!$O:$O,'_расчёт'!$M:$M,$G{row_idx},'_расчёт'!$L:$L,\">=\"&Дашборд!$K$3,"
+            f"'_расчёт'!$L:$L,\"<=\"&Дашборд!$L$3)",
+            sep,
+        )
+        if eff_line is not None and 1 <= eff_line <= NETWORK_LINES and slots[eff_line - 1] == name:
+            col = col_letter(eff_line - 1)
+            branch_f = fx(f"=SUMIF(${col}$2:${col},$G{row_idx},$K$2:$K)", sep)
+        else:
+            branch_f = f"=K{row_idx}"
+        rows.append([*slots, name, eff_line if eff_line is not None else "", mode, sales_f, personal_f, branch_f])
+    return rows
+
+
+def network_tab_format_requests(gid: int, max_rows: int = 500) -> list[dict]:
+    """Первичное оформление листа «Сеть»: шапка, ширины, форматы чисел, фильтр по любой линии."""
+    widths = [175] * 7 + [65, 135, 120, 145, 155]
+    reqs: list[dict] = [
+        {"updateSheetProperties": {"properties": {"sheetId": gid, "gridProperties": {"frozenRowCount": 1}},
+                                   "fields": "gridProperties.frozenRowCount"}},
+        {"repeatCell": {
+            "range": {"sheetId": gid, "startRowIndex": 0, "endRowIndex": 1,
+                      "startColumnIndex": 0, "endColumnIndex": len(NETWORK_HEAD)},
+            "cell": {"userEnteredFormat": {
+                "backgroundColor": {"red": 0.93, "green": 0.95, "blue": 0.97},
+                "textFormat": {"bold": True},
+                "verticalAlignment": "MIDDLE",
+                "wrapStrategy": "WRAP",
+            }},
+            "fields": "userEnteredFormat(backgroundColor,textFormat,verticalAlignment,wrapStrategy)",
+        }},
+        {"updateCells": {
+            "range": {"sheetId": gid, "startRowIndex": 0, "endRowIndex": 1,
+                      "startColumnIndex": 9, "endColumnIndex": 10},
+            "rows": [{"values": [{"note": "Считается автоматически за период, выбранный на листе «Дашборд» (ячейки K3:L3)."}]}],
+            "fields": "note",
+        }},
+    ]
+    for idx, px in enumerate(widths):
+        reqs.append({"updateDimensionProperties": {
+            "range": {"sheetId": gid, "dimension": "COLUMNS", "startIndex": idx, "endIndex": idx + 1},
+            "properties": {"pixelSize": px},
+            "fields": "pixelSize",
+        }})
+    for col in (7, 9):
+        reqs.append({"repeatCell": {
+            "range": {"sheetId": gid, "startRowIndex": 1, "endRowIndex": max_rows,
+                      "startColumnIndex": col, "endColumnIndex": col + 1},
+            "cell": {"userEnteredFormat": {
+                "numberFormat": {"type": "NUMBER", "pattern": "0"},
+                "horizontalAlignment": "CENTER",
+            }},
+            "fields": "userEnteredFormat(numberFormat,horizontalAlignment)",
+        }})
+    reqs.append({"repeatCell": {
+        "range": {"sheetId": gid, "startRowIndex": 1, "endRowIndex": max_rows,
+                  "startColumnIndex": 10, "endColumnIndex": 12},
+        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "#,##0\" ₽\""}}},
+        "fields": "userEnteredFormat.numberFormat",
+    }})
+    reqs.append({"setBasicFilter": {"filter": {
+        "range": {"sheetId": gid, "startRowIndex": 0, "endRowIndex": max_rows,
+                  "startColumnIndex": 0, "endColumnIndex": len(NETWORK_HEAD)},
+    }}})
+    return reqs
 
 
 def keep_manual_visits(old: list[list], visits: list[Visit], today: date) -> list[Visit]:

@@ -221,3 +221,67 @@ def test_admin_cash_takes_referrer_from_network():
     assert FakeAdmin.calls == 2                     # одна почта — один запрос
     admin_api.admin_cash(FakeAdmin(), DIR, today=date(2026, 12, 14))
     assert FakeAdmin.calls == 2                     # повтор — из кэша
+
+
+def test_network_chain_values_hierarchy_and_formulas():
+    from bot.money import NETWORK_HEAD, PARTNERS_HEAD, network_chain_values
+    prow = [
+        PARTNERS_HEAD,
+        ["Лисина Ада", "Проф", False, "1", "", "", "вкладка", "Воликов Кир"],
+        ["Котов Олег", "Базовый", False, "2", "", "", "вкладка", "Петрова Анна"],
+        ["Новикова Дарья", "Базовый", False, "4", "", "", "вкладка", "Орлов Пётр"],
+        ["Петрова Анна", "Проф", True, "1", "", "", "вкладка", "Воликов Кир"],
+        ["Орлов Пётр", "Проф", False, "3", "", "", "вкладка", "Котов Олег"],
+        ["Воликов Кир", "", False, "0", "", "", "руками", ""],
+    ]
+    rows = network_chain_values(prow, ";")
+    assert rows[0] == NETWORK_HEAD
+    # Иерархическая сортировка: ветка Лисина -> потом ветка Петрова (с цепочкой до 4 линии) -> корень внизу
+    ordered = [(r[6], r[0:4], r[7]) for r in rows[1:]]
+    assert ordered == [
+        ("Лисина Ада", ["Лисина Ада", "", "", ""], 1),
+        ("Петрова Анна", ["Петрова Анна", "", "", ""], 1),
+        ("Котов Олег", ["Петрова Анна", "Котов Олег", "", ""], 2),
+        ("Орлов Пётр", ["Петрова Анна", "Котов Олег", "Орлов Пётр", ""], 3),
+        ("Новикова Дарья", ["Петрова Анна", "Котов Олег", "Орлов Пётр", "Новикова Дарья"], 4),
+        ("Воликов Кир", ["", "", "", ""], 0),
+    ]
+    # Проверяем формулы для строки Орлова Петра (индекс 4 -> строка 5 в таблице)
+    orlov = rows[4]
+    assert orlov[9] == "=COUNTIFS('_расчёт'!$M:$M;$G5;'_расчёт'!$L:$L;\">=\"&Дашборд!$K$3;'_расчёт'!$L:$L;\"<=\"&Дашборд!$L$3;'_расчёт'!$N:$N;\"<>Оргвзнос\")"
+    assert orlov[10] == "=SUMIFS('_расчёт'!$O:$O;'_расчёт'!$M:$M;$G5;'_расчёт'!$L:$L;\">=\"&Дашборд!$K$3;'_расчёт'!$L:$L;\"<=\"&Дашборд!$L$3)"
+    assert orlov[11] == "=SUMIF($C$2:$C;$G5;$K$2:$K)"
+
+
+def test_network_chain_fallbacks_and_cycle_safety():
+    from bot.money import PARTNERS_HEAD, network_chain_values
+    prow = [
+        PARTNERS_HEAD,
+        ["Жуков Илья", "Базовый", False, "3", "", "", "нет вкладки", "Внешний Наставник"],
+        ["Соколов Глеб", "Базовый", False, "", "", "", "нет вкладки", ""],
+        ["Цикл Один", "Проф", False, "", "", "", "нет вкладки", "цикл два"],
+        ["Цикл Два", "Проф", False, "", "", "", "нет вкладки", "Цикл Один"],
+    ]
+    rows = network_chain_values(prow, ",")
+    by_name = {r[6]: r for r in rows[1:]}
+    # Жуков Илья на 3-й линии при отсутствии 1-й: наставник попадает в Линию 2, сам в Линию 3
+    assert by_name["Жуков Илья"][0:6] == ["", "Внешний Наставник", "Жуков Илья", "", "", ""]
+    assert by_name["Жуков Илья"][7] == 3
+    assert by_name["Жуков Илья"][11] == "=SUMIF($C$2:$C,$G4,$K$2:$K)"
+    # Без линии и наставника — пустая цепочка и оборот ветки равен личному
+    assert by_name["Соколов Глеб"][0:6] == ["", "", "", "", "", ""]
+    assert by_name["Соколов Глеб"][7] == ""
+    assert by_name["Соколов Глеб"][11].startswith("=K")
+    # Цикл не зацикливается, регистр наставника нормализуется
+    assert by_name["Цикл Один"][0:2] == ["Цикл Два", "Цикл Один"]
+    assert by_name["Цикл Два"][0:2] == ["Цикл Один", "Цикл Два"]
+
+
+def test_network_tab_format_requests():
+    from bot.money import NETWORK_HEAD, network_tab_format_requests
+    reqs = network_tab_format_requests(777, max_rows=200)
+    assert any(r.get("updateSheetProperties", {}).get("properties", {}).get("gridProperties", {}).get("frozenRowCount") == 1 for r in reqs)
+    bf = next(r["setBasicFilter"]["filter"]["range"] for r in reqs if "setBasicFilter" in r)
+    assert bf == {"sheetId": 777, "startRowIndex": 0, "endRowIndex": 200,
+                  "startColumnIndex": 0, "endColumnIndex": len(NETWORK_HEAD)}
+    assert any(r.get("repeatCell", {}).get("cell", {}).get("userEnteredFormat", {}).get("numberFormat", {}).get("pattern") == '#,##0" ₽"' for r in reqs)

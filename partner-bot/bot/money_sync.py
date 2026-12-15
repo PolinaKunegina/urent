@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, PARTNERS_HEAD, merge_cash, parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
+from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, NETWORK_HEAD, NETWORK_TAB, PARTNERS_HEAD, merge_cash,
+                    parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
                     cash_values, deals_values, funnel_deals, funnel_leads, keep_manual_visits,
-                    keep_partner_marks, mark_later, money_rows, month_values, parse_tracker_money,
-                    reconcile, visits_values, _txt)
+                    keep_partner_marks, mark_later, money_rows, month_values, network_chain_values,
+                    network_tab_format_requests, parse_tracker_money, reconcile, visits_values, _txt)
 from .modes import ARCHIVE, REPORTING
 from .products import PRODUCTS_TAB, parse_products
 from .setup_sheet import API, Sheet
@@ -133,12 +134,19 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     partners_old = sh.get_values("'Партнёры'!A1:H400")
     prow = keep_partner_marks(partners_old, d.partners, modes, links, plan_names, cash)
     _write(sh, "Партнёры", prow, len(PARTNERS_HEAD))
+    sep = sh.sep()
+    if NETWORK_TAB not in tabs_ids:
+        names = list(tabs_ids)
+        idx = names.index("Партнёры") + 1 if "Партнёры" in names else None
+        gid = sh.add_tab(NETWORK_TAB, index=idx, rows=500, cols=len(NETWORK_HEAD))
+        sh.batch(network_tab_format_requests(gid))
+        tabs_ids[NETWORK_TAB] = gid
+    _write(sh, NETWORK_TAB, network_chain_values(prow, sep), len(NETWORK_HEAD))
     marks = {r[0]: r[2] for r in prow[1:]}
     _write(sh, "По месяцам", month_values(deals, leads, visits, [(p.name, p.mode, "★" if marks.get(p.name) else "")
                                                                for p in rep], money_rows(deals, cash, products)), 9)
     sh.batch([_checkbox(tabs_ids[t], c, n) for t, c, n in (("Партнёры", 2, len(prow)), ("Посещения", 4, len(visits) + 1))
               if t in tabs_ids])
-    sep = sh.sep()
     _write(sh, "_расчёт", calc_values(rep, sep), 10)
     _write(sh, "_расчёт", money_rows(deals, cash, products), 7, start="L1")
     from datetime import datetime, timedelta, timezone
