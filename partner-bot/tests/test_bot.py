@@ -559,3 +559,14 @@ def test_partner_chats_several():
     assert parse_chats("-1001:;-1002:12;-1002:12;мусор") == [(-1001, None), (-1002, 12)]
     assert parse_chats(None) == []
     assert format_chats([(-1001, None), (-1002, 12)]) == "-1001:;-1002:12"
+
+
+def test_group_reminder_links():
+    from types import SimpleNamespace
+    from bot.main import _chat_links
+    net = SimpleNamespace(main_url=lambda: "https://docs.google.com/spreadsheets/d/abc/edit")
+    ctx = SimpleNamespace(bot=SimpleNamespace(username="demo_helper_bot"))
+    text = _chat_links(ctx, net)
+    assert '<a href="https://docs.google.com/spreadsheets/d/abc/edit">Воронка партнёров</a>' in text
+    assert '<a href="https://t.me/demo_helper_bot">Бот-помощник</a>' in text
+    assert _chat_links(SimpleNamespace(bot=SimpleNamespace(username="")), SimpleNamespace(main_url=lambda: "")) == ""

@@ -184,6 +184,19 @@ def format_chats(chats: list[tuple[int, int | None]]) -> str:
     return ";".join(f"{c}:{t or ''}" for c, t in chats)
 
 
+def _chat_links(ctx, net) -> str:
+    """Строка ссылок под групповым напоминанием: таблица и личный чат с ботом."""
+    parts = []
+    url = net.main_url()
+    if url:
+        parts.append(f'📊 <a href="{url}">Воронка партнёров</a> — найдите свою вкладку в оглавлении')
+    username = getattr(ctx.bot, "username", "") or ""
+    if username:
+        parts.append(f'🤖 <a href="https://t.me/{username}">Бот-помощник</a> — нажмите Start, '
+                     "чтобы получать личную сводку со ссылкой прямо на свою вкладку")
+    return ("\n\n" + "\n".join(parts)) if parts else ""
+
+
 async def _send_partner_chats(ctx, text: str, what: str) -> None:
     for chat_id, thread in parse_chats(_partners_chat(ctx)):
         try:
@@ -977,7 +990,8 @@ async def job_friday_remind(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                               f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n\n"
                               "До 18:00 МСК обновите в таблице свои касания и продажи. В 18:00 я пришлю каждому "
                               "в личные сообщения готовый недельный отчёт и кнопку для постановки плана на новую неделю (/plan). "
-                              "Останется только переслать оба сообщения в тему «План/факт».",
+                              "Останется только переслать оба сообщения в тему «План/факт»."
+                              + _chat_links(ctx, net),
                               "Не удалось отправить пятничное напоминание в чат")
     for s in net.stats:
         p = next((x for x in net.directory.partners if x.name == s.name), None)
@@ -1069,11 +1083,12 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     w_start, w_end = sat_fri_week(net.today)
     await _send_partner_chats(ctx,
                               f"Коллеги, добрый вечер. Напоминание по ритму недели ({week_label(w_start, w_end)}).\n\n"
-                              "Перед завершением дня загляни на свою вкладку в «Воронке» и обнови три вещи:\n"
+                              "Перед завершением дня загляните на свою вкладку в «Воронке» и обновите три вещи:\n"
                               "- у каждого активного контакта стоит ближайшая дата следующего шага;\n"
                               "- сегодняшние касания и продажи зафиксированы в таблице;\n"
                               "- колонки времени ведут по желанию те, кто отслеживает нагрузку по этапам.\n\n"
-                              "Каждому, кто запускал бота, я уже отправил персональную сводку и прямые ссылки в личные сообщения.",
+                              "Каждому, кто запускал бота, я уже отправил персональную сводку и прямые ссылки в личные сообщения."
+                              + _chat_links(ctx, net),
                               "Не удалось отправить напоминание в чат")
     directory = net.directory
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
