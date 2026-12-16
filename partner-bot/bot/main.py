@@ -160,10 +160,36 @@ async def _network(ctx, with_gids: bool = True):
 
 
 def _partners_chat(ctx) -> str | None:
-    """«chat_id:thread» для напоминаний (поддерживает и привязку из прошлой версии бота)."""
+    """«chat_id:thread[;chat_id:thread…]» для напоминаний (поддерживает и привязку из прошлой версии бота)."""
     store = _store(ctx)
     return (store.get_setting("partners_chat") or store.get_setting("reminder_thread")
             or (f"{store.get_setting('partners_chat_id')}:" if store.get_setting("partners_chat_id") else None))
+
+
+def parse_chats(raw: str | None) -> list[tuple[int, int | None]]:
+    """«-100…:12;-100…:» → [(chat_id, тема или None)]. Чатов может быть несколько — напоминание уходит во все."""
+    out = []
+    for part in (raw or "").split(";"):
+        chat_id, _, thread = part.strip().partition(":")
+        try:
+            item = (int(chat_id), int(thread) if thread.strip() else None)
+        except ValueError:
+            continue
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def format_chats(chats: list[tuple[int, int | None]]) -> str:
+    return ";".join(f"{c}:{t or ''}" for c, t in chats)
+
+
+async def _send_partner_chats(ctx, text: str, what: str) -> None:
+    for chat_id, thread in parse_chats(_partners_chat(ctx)):
+        try:
+            await _send(ctx, chat_id, text, thread)
+        except Exception:
+            log.exception("Не удалось отправить %s в чат %s", what, chat_id)
 
 
 def _is_manager(ctx, update: Update) -> bool:
@@ -539,8 +565,21 @@ async def cmd_bindchat(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text("Эту команду нужно отправить в чате партнёров (можно внутри темы).")
         return
     thread = msg.message_thread_id if msg.is_topic_message else None
-    _store(ctx).set_setting("partners_chat", f"{chat.id}:{thread or ''}")
-    await msg.reply_text("✅ Готово: вечерние напоминания буду присылать сюда.")
+    store = _store(ctx)
+    chats = parse_chats(_partners_chat(ctx))
+    here = (chat.id, thread)
+    if ctx.args and ctx.args[0].lower() in {"off", "убрать", "remove"}:
+        chats = [c for c in chats if c != here]
+        store.set_setting("partners_chat", format_chats(chats))
+        await msg.reply_text("Готово: сюда напоминания больше не присылаю." + (
+            f" Осталось чатов: {len(chats)}." if chats else " Других чатов не осталось — привяжите новый: /bindchat"))
+        return
+    if here not in chats:
+        chats.append(here)
+    store.set_setting("partners_chat", format_chats(chats))
+    await msg.reply_text("✅ Готово: напоминания для партнёров буду присылать и сюда"
+                         + (f" (всего чатов: {len(chats)})." if len(chats) > 1 else ".")
+                         + "\nОтвязать этот чат: /bindchat off")
 
 
 def _sheet_id_from(text: str) -> str | None:
@@ -892,8 +931,9 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 if p.username and not (store.user_by_username(p.username) or (0, False))[1]]
     lines.append(f"Партнёры без Start у бота (не получат личные напоминания): {len(no_start)}"
                  + (f" — {', '.join(no_start)}" if no_start else ""))
-    chat = _partners_chat(ctx)
-    lines.append("✅ Чат для напоминаний привязан" if chat else "⚠️ Чат не привязан: /bindchat в чате партнёров")
+    chats = parse_chats(_partners_chat(ctx))
+    lines.append((f"✅ Чатов для напоминаний: {len(chats)}" if len(chats) > 1 else "✅ Чат для напоминаний привязан")
+                 if chats else "⚠️ Чат не привязан: /bindchat в чате партнёров")
     cfg = _cfg(ctx)
     rt = cfg.reminder_time.strftime("%H:%M") if cfg.reminder_time else "выкл"
     lines.append(f"Сводка в {cfg.report_time:%H:%M}, напоминание в {rt}")
@@ -933,18 +973,12 @@ async def job_friday_remind(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store = _store(ctx)
     net = await _network(ctx)
     start, end = sat_fri_week(net.today)
-    chat = _partners_chat(ctx)
-    if chat:
-        chat_id, _, thread = chat.partition(":")
-        try:
-            await _send(ctx, int(chat_id),
-                        f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n\n"
-                        "До 18:00 МСК обновите в таблице свои касания и продажи. В 18:00 я пришлю каждому "
-                        "в личные сообщения готовый недельный отчёт и кнопку для постановки плана на новую неделю (/plan). "
-                        "Останется только переслать оба сообщения в тему «План/факт».",
-                        int(thread) if thread else None)
-        except Exception:
-            log.exception("Не удалось отправить пятничное напоминание в чат")
+    await _send_partner_chats(ctx,
+                              f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n\n"
+                              "До 18:00 МСК обновите в таблице свои касания и продажи. В 18:00 я пришлю каждому "
+                              "в личные сообщения готовый недельный отчёт и кнопку для постановки плана на новую неделю (/plan). "
+                              "Останется только переслать оба сообщения в тему «План/факт».",
+                              "Не удалось отправить пятничное напоминание в чат")
     for s in net.stats:
         p = next((x for x in net.directory.partners if x.name == s.name), None)
         found = store.user_by_username(p.username) if p and p.username else None
@@ -1032,21 +1066,15 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     store = _store(ctx)
     net = await _network(ctx)
-    chat = _partners_chat(ctx)
-    if chat:
-        chat_id, _, thread = chat.partition(":")
-        w_start, w_end = sat_fri_week(net.today)
-        try:
-            await _send(ctx, int(chat_id),
-                        f"Коллеги, добрый вечер. Напоминание по ритму недели ({week_label(w_start, w_end)}).\n\n"
-                        "Перед завершением дня загляни на свою вкладку в «Воронке» и обнови три вещи:\n"
-                        "- у каждого активного контакта стоит ближайшая дата следующего шага;\n"
-                        "- сегодняшние касания и продажи зафиксированы в таблице;\n"
-                        "- колонки времени ведут по желанию те, кто отслеживает нагрузку по этапам.\n\n"
-                        "Каждому, кто запускал бота, я уже отправил персональную сводку и прямые ссылки в личные сообщения.",
-                        int(thread) if thread else None)
-        except Exception:
-            log.exception("Не удалось отправить напоминание в чат")
+    w_start, w_end = sat_fri_week(net.today)
+    await _send_partner_chats(ctx,
+                              f"Коллеги, добрый вечер. Напоминание по ритму недели ({week_label(w_start, w_end)}).\n\n"
+                              "Перед завершением дня загляни на свою вкладку в «Воронке» и обнови три вещи:\n"
+                              "- у каждого активного контакта стоит ближайшая дата следующего шага;\n"
+                              "- сегодняшние касания и продажи зафиксированы в таблице;\n"
+                              "- колонки времени ведут по желанию те, кто отслеживает нагрузку по этапам.\n\n"
+                              "Каждому, кто запускал бота, я уже отправил персональную сводку и прямые ссылки в личные сообщения.",
+                              "Не удалось отправить напоминание в чат")
     directory = net.directory
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     lines_by_tab = {}

@@ -551,3 +551,11 @@ def test_status_240_becomes_280_and_book_status():
     assert STATUS_MIGRATION["оплатил 240"] == "Оплатил 280"
     assert result_cats("Оплатил 280") == {"c240"} and result_cats("Оплатил 240") == {"c240"}
     assert result_cats("Купил Книгу ЛУ") == {"c5000"}
+
+
+def test_partner_chats_several():
+    from bot.main import format_chats, parse_chats
+    assert parse_chats("-1001:") == [(-1001, None)]
+    assert parse_chats("-1001:;-1002:12;-1002:12;мусор") == [(-1001, None), (-1002, 12)]
+    assert parse_chats(None) == []
+    assert format_chats([(-1001, None), (-1002, 12)]) == "-1001:;-1002:12"
