@@ -379,6 +379,15 @@ async def cmd_myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"username: @{update.effective_user.username or '—'}")
 
 
+def _schedule_line(cfg) -> str:
+    """Расписание, с которым бот реально запущен (из .env на сервере) — видно, применилась ли миграция."""
+    days = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+    t = lambda x: x.strftime("%H:%M") if x else "выкл"
+    weekly = f"{days[cfg.weekly_day]} {t(cfg.weekly_time)}" if cfg.weekly_day is not None else "выкл"
+    return (f"Расписание: итоги недели руководителям — {weekly}; пятница: напоминание {t(cfg.friday_remind_time)}, "
+            f"факт партнёрам {t(cfg.partner_weekly_time)}")
+
+
 async def cmd_deploykey(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Ключ сервера для приватного репозитория: его один раз добавляют в GitHub → Deploy keys."""
     if not _is_manager(ctx, update):
@@ -408,6 +417,7 @@ async def cmd_deploykey(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "3. Add key. Через 5 минут проверьте /deploykey — должна быть зелёная галочка.\n\n"
         f"{key}\n\n{state}" + (f"\nПоследняя проверка: {status.splitlines()[0].split(' ', 1)[1]}" if " " in status else "")
         + (f"\nЗапущена версия: {deployed}" if deployed else "")
+        + "\n" + _schedule_line(_cfg(ctx))
         + ("\n⚠ " + status.splitlines()[-1] + "\n" + "\n".join(log_tail) if "сборка не прошла" in status else ""))
 
 

@@ -32,6 +32,17 @@ done
 echo "${via:-fail} $(date '+%d.%m.%Y %H:%M')" > "$DATA/deploy_status"
 [ -n "$via" ] || { echo "Не удалось получить обновления из GitHub"; exit 1; }
 
+# Разовая миграция .env: старые установки скопировали из примера «итоги недели в четверг 15:00».
+# С недели Сб–Пт итоги идут в пятницу: 15:00 напоминание, 18:00 факт партнёрам, 19:00 сводка руководителям.
+# Меняем только старые значения по умолчанию — своё, вписанное руками, не трогаем.
+ENVF=/opt/urent/partner-bot/.env
+if [ -f "$ENVF" ] && [ ! -f "$DATA/env_migrated_fri" ]; then
+  sed -i -e 's/^WEEKLY_REPORT_DAY=3$/WEEKLY_REPORT_DAY=4/' -e 's/^WEEKLY_REPORT_TIME=15:00$/WEEKLY_REPORT_TIME=19:00/' "$ENVF"
+  grep -q '^FRIDAY_REMIND_TIME=' "$ENVF" || echo 'FRIDAY_REMIND_TIME=15:00' >> "$ENVF"
+  grep -q '^PARTNER_WEEKLY_TIME=' "$ENVF" || echo 'PARTNER_WEEKLY_TIME=18:00' >> "$ENVF"
+  date '+%d.%m.%Y %H:%M' > "$DATA/env_migrated_fri"
+fi
+
 # Какая версия реально запущена — помним отдельно: если сборка сорвалась (например, кончилось место),
 # код уже обновлён, но бот старый. Тогда следующий запуск соберёт заново, а не решит, что всё готово.
 TARGET=$(git rev-parse "origin/$BRANCH")
