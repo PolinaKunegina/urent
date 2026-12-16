@@ -326,7 +326,7 @@ def test_backfill_counts_payment_with_touch_this_month(tmp_path):
     from bot.sheets import Lead, Touch
     from bot.workbook import PartnerTab
     st = Store(str(tmp_path / "t.db"))
-    tab = PartnerTab("Кунегина Полина", clients=[
+    tab = PartnerTab("Тестова Полина", clients=[
         Lead(8, "", "Жуков Илья", status="Оплатил интенсив 5000",
              touches=[Touch(1, date(2026, 10, 29), "", "встреча"), Touch(3, date(2026, 11, 2), "", "оплата")]),
         Lead(9, "", "Старый Клиент", status="Оплатил 240", touches=[Touch(1, date(2026, 10, 1), "", "x")])])
@@ -474,8 +474,8 @@ def test_history_format_column_takes_text():
 
 def test_partner_email_and_access():
     from bot.onboarding import _grant, parse_email
-    assert parse_email("Крюкова Елена @elena_k Elena.K@gmail.com") == "elena.k@gmail.com"
-    assert parse_email("Крюкова Елена @elena_k") == ""
+    assert parse_email("Голубева Елена @elena_k Elena.K@gmail.com") == "elena.k@gmail.com"
+    assert parse_email("Голубева Елена @elena_k") == ""
 
     class Resp:
         def __init__(self, code, body=None):
@@ -501,20 +501,20 @@ def test_partner_email_and_access():
             self.head, self.puts = head, []
 
         def get_values(self, rng):
-            return [self.head] if rng.endswith("1:Z1") else [["Партнёр"], ["Иванова Мария"], ["Крюкова Елена"]]
+            return [self.head] if rng.endswith("1:Z1") else [["Партнёр"], ["Иванова Мария"], ["Голубева Елена"]]
 
         def put(self, rng, values, raw=False):
             self.puts.append((rng, values))
 
     s, sh = Session(), FakeSheet(["Партнёр", "Telegram", "Как ещё", "Добавлен", "Почта (Google)"])
-    msg = _grant(s, sh, "Крюкова Елена", ["elena@gmail.com", "nogoogle@mail.ru"])
+    msg = _grant(s, sh, "Голубева Елена", ["elena@gmail.com", "nogoogle@mail.ru"])
     assert sh.puts == [("'Партнёры'!E3", [["elena@gmail.com, nogoogle@mail.ru"]])]
     assert s.shared == [("elena@gmail.com", "true"), ("nogoogle@mail.ru", "true")]
     assert "выдан: elena@gmail.com" in msg and "nogoogle@mail.ru — к этой почте не привязан Google-аккаунт" in msg
     sh = FakeSheet(["Партнёр", "Telegram", "Как ещё", "Добавлен"])      # колонки «Почта» ещё нет
-    _grant(Session(), sh, "Крюкова Елена", ["elena@gmail.com"])
+    _grant(Session(), sh, "Голубева Елена", ["elena@gmail.com"])
     assert sh.puts[0][0] == "'Партнёры'!E1" and sh.puts[1][0] == "'Партнёры'!E3"
-    assert _grant(Session(), sh, "Крюкова Елена", []) == ""
+    assert _grant(Session(), sh, "Голубева Елена", []) == ""
 
 
 def test_paused_lead_not_red_while_return_date_ahead():

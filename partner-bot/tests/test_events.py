@@ -11,8 +11,8 @@ from bot.events_sync import event_cols_upgrade_requests, guest_requests, needs_e
 from bot.workbook import CRM_HEADERS, parse_partner_tabs
 
 TODAY = date(2026, 11, 20)
-EV = [Event(date(2026, 11, 19), "Бизнес-встреча", "Бизнес-встреча", "Офлайн", "Кир Воликов", 5),
-      Event(date(2026, 11, 26), "Бизнес-завтрак", "Бизнес-завтрак", "Офлайн", "Наталья Сергиенко", 4)]
+EV = [Event(date(2026, 11, 19), "Бизнес-встреча", "Бизнес-встреча", "Офлайн", "Кир Корнев", 5),
+      Event(date(2026, 11, 26), "Бизнес-завтрак", "Бизнес-завтрак", "Офлайн", "Наталья Ольхова", 4)]
 K1, K2 = EV[0].key, EV[1].key
 
 
@@ -164,10 +164,10 @@ def test_evening_lines_for_event_day():
 
 
 def test_tracker_skips_partner_written_by_alias():
-    rows = [["Дата"], ["12.11", "М", "Лина Герц (Алина Гайнаншина)", "", "", "", "", "", "", "офлайн"],
-            ["12.11", "М", "Руслан Татлыев", "", "", "", "", "", "", "офлайн"]]
-    tr = parse_tracker(rows, ["Гайнаншина Алина", "Алина Герц, Лина Герц"], TODAY)
-    assert tr.by_day[date(2026, 11, 12)] == [("Руслан Татлыев", "")]
+    rows = [["Дата"], ["12.11", "М", "Лина Вьюн (Алина Ласточкина)", "", "", "", "", "", "", "офлайн"],
+            ["12.11", "М", "Руслан Гостев", "", "", "", "", "", "", "офлайн"]]
+    tr = parse_tracker(rows, ["Ласточкина Алина", "Алина Вьюн, Лина Вьюн"], TODAY)
+    assert tr.by_day[date(2026, 11, 12)] == [("Руслан Гостев", "")]
 
 
 def test_event_column_widths_survive_month_repair():

@@ -34,7 +34,6 @@ NETWORK_TAB = "Сеть"
 NETWORK_LINES = 6
 NETWORK_HEAD = ["Линия 1", "Линия 2", "Линия 3", "Линия 4", "Линия 5", "Линия 6",
                 "Партнёр", "Линия", "Режим", "Продаж за период, шт", "Личный оборот, ₽", "Оборот с веткой, ₽"]
-NETWORK_ROOTS = {"воликов кир", "кир воликов", "кир"}
 PRODUCTS_HEAD = ["Продукт", "Цена сейчас, ₽", "Базовая цена, ₽", "Подставлять сам при статусе",
                  "Показывать партнёрам", "Ступень", "Комментарий"]
 MONTH_HEAD = ["Партнёр", "Режим", "Ключевой", "Месяц", "Продаж, шт", "Сумма, ₽", "Лидов",
@@ -491,9 +490,13 @@ def network_chain_values(partners_rows: list[list], sep: str) -> list[list]:
         line_of[k] = declared_line
         records.append((name, k, mode, declared_line))
 
+    # Вершина сети — тот, у кого «Линия» 0, и наставник любого партнёра 1-й линии (имя в код не зашиваем)
+    roots = {k for k, ln in line_of.items() if ln == 0}
+    roots |= {_net_norm(m) for k, m in mentor_of.items() if line_of.get(k) == 1}
+
     built: list[tuple[list[str], str, int | None, str]] = []
     for name, k, mode, declared_line in records:
-        if k in NETWORK_ROOTS:
+        if k in roots:
             built.append(([""] * NETWORK_LINES, name, 0, mode))
             continue
 
@@ -503,7 +506,7 @@ def network_chain_values(partners_rows: list[list], sep: str) -> list[list]:
         cur_mentor = mentor_of.get(k, "")
         while cur_mentor:
             mk = _net_norm(cur_mentor)
-            if mk in NETWORK_ROOTS:
+            if mk in roots:
                 reached_root = True
                 break
             if mk in seen:
