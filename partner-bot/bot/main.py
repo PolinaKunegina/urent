@@ -987,10 +987,11 @@ async def job_friday_remind(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx)
     start, end = sat_fri_week(net.today)
     await _send_partner_chats(ctx,
-                              f"Коллеги, сегодня закрываем отчётную неделю ({week_label(start, end)}).\n\n"
-                              "До 18:00 МСК обновите в таблице свои касания и продажи. В 18:00 я пришлю каждому "
-                              "в личные сообщения готовый недельный отчёт и кнопку для постановки плана на новую неделю (/plan). "
-                              "Останется только переслать оба сообщения в тему «План/факт»."
+                              f"Коллеги, сегодня закрываем неделю {week_label(start, end)} ✨\n\n"
+                              "До 18:00 по Москве внесите в свою вкладку касания и продажи за неделю. "
+                              "В 18:00 бот пришлёт каждому в личные сообщения итоги вашей недели "
+                              "и кнопку /plan: пара минут, и план на следующую неделю готов.\n\n"
+                              "Останется переслать оба сообщения в тему План/факт, и неделя закрыта."
                               + _chat_links(ctx, net),
                               "Не удалось отправить пятничное напоминание в чат")
     for s in net.stats:
@@ -1071,6 +1072,32 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             log.exception("Не удалось отправить итоги недели %s", chat_id)
 
 
+def _evening_group_text(ctx, net) -> str:
+    w_start, w_end = sat_fri_week(net.today)
+    return (f"Коллеги, добрый вечер! 🌿\n\n"
+            f"Идёт неделя {week_label(w_start, w_end)}. Пять минут перед концом дня, "
+            "и ваша вкладка снова показывает правду:\n\n"
+            "• у каждого, с кем вы в диалоге, стоит дата следующего шага;\n"
+            "• сегодняшние касания и продажи внесены;\n"
+            "• часы по этапам — только если вы ведёте учёт нагрузки.\n\n"
+            "Личная сводка с прямой ссылкой на вашу вкладку уже ждёт в сообщениях от бота."
+            + _chat_links(ctx, net))
+
+
+async def cmd_remindchat(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/remindchat — прямо сейчас отправить в чат(ы) партнёров вечернее напоминание (личные сводки не дублирует)."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    chats = parse_chats(_partners_chat(ctx))
+    if not chats:
+        await update.effective_message.reply_text("Чат не привязан: отправьте /bindchat в чате партнёров.")
+        return
+    net = await _network(ctx)
+    await _send_partner_chats(ctx, _evening_group_text(ctx, net), "напоминание")
+    if update.effective_chat.type == "private":
+        await update.effective_message.reply_text(f"✅ Отправил напоминание в чатов: {len(chats)}.")
+
+
 async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     cfg = _cfg(ctx)
     if cfg.weekly_day is not None and datetime.now(cfg.tz).weekday() == cfg.weekly_day:
@@ -1081,16 +1108,7 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store = _store(ctx)
     net = await _network(ctx)
     w_start, w_end = sat_fri_week(net.today)
-    await _send_partner_chats(ctx,
-                              f"Коллеги, добрый вечер! 🌿\n\n"
-                              f"Идёт неделя {week_label(w_start, w_end)}. Пять минут перед концом дня, "
-                              "и ваша вкладка снова показывает правду:\n\n"
-                              "• у каждого, с кем вы в диалоге, стоит дата следующего шага;\n"
-                              "• сегодняшние касания и продажи внесены;\n"
-                              "• часы по этапам — только если вы ведёте учёт нагрузки.\n\n"
-                              "Личная сводка с прямой ссылкой на вашу вкладку уже ждёт в сообщениях от бота."
-                              + _chat_links(ctx, net),
-                              "Не удалось отправить напоминание в чат")
+    await _send_partner_chats(ctx, _evening_group_text(ctx, net), "напоминание")
     directory = net.directory
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     lines_by_tab = {}
@@ -1176,6 +1194,7 @@ def main() -> None:
     app.add_handler(CommandHandler("week", cmd_week))
     app.add_handler(CommandHandler("mine", cmd_mine))
     app.add_handler(CommandHandler("bindchat", cmd_bindchat))
+    app.add_handler(CommandHandler("remindchat", cmd_remindchat))
     app.add_handler(CommandHandler("setsheet", cmd_setsheet))
     app.add_handler(CommandHandler("setsandbox", cmd_setsandbox))
     app.add_handler(CommandHandler("status", cmd_status))
