@@ -24,10 +24,10 @@ from .network import (e, needs_evening_ping, render_evening_chat, render_partner
                       split_message)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
 from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
-                           parse_money_sheet_snapshot, render_friday_reminder,
-                           render_managers_morning, render_managers_weekly,
-                           render_partner_daily, render_partner_weekly,
-                           sat_fri_week, week_label)
+                           parse_money_sheet_snapshot, prev_sat_fri_week,
+                           render_friday_reminder, render_managers_morning,
+                           render_managers_weekly, render_partner_daily,
+                           render_partner_weekly, sat_fri_week, week_label)
 from .report import load_network, morning_text, sync, weekly_text
 from .store import Store
 from .weekly_plan import DEFAULT_PRODUCTS, build_plan_handler, sync_plans_sheet
@@ -59,6 +59,7 @@ GUIDE = (
 HELP = (
     "Основные команды:\n\n"
     "/mine  Твоя сводка за сегодня и прямые ссылки на контакты, которые ждут внимания\n"
+    "/myweek  Твой недельный отчёт (Сб-Пт); /myweek прошл — за прошлую неделю\n"
     "/plan  Составить план на неделю (Сб-Пт) и получить готовое сообщение для чата «План/факт»\n"
     "/guide Короткая памятка по работе с таблицей\n\n"
     "Для руководителей:\n"
@@ -565,9 +566,79 @@ async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     turnover = compute_turnover(partner.name, net.today, net.today, money_items, tree, unmatched)
     text = render_partner_daily(stats, tab, net.today, turnover, sid, gid, net.tab_url(partner.name))
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Составить план на неделю (/plan)", callback_data="plan:start")]])
+    prev_s, prev_e = prev_sat_fri_week(net.today)
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Составить план на неделю (/plan)", callback_data="plan:start")],
+        [InlineKeyboardButton(f"Отчёт за прошлую неделю ({week_label(prev_s, prev_e)})",
+                              callback_data="myweek:prev:new")],
+    ])
     await ctx.bot.send_message(update.effective_chat.id, text, parse_mode=ParseMode.HTML,
                                reply_markup=markup, disable_web_page_preview=True)
+
+
+def _wants_prev_week(args: list[str] | None) -> bool:
+    if not args:
+        return False
+    token = " ".join(args).strip().lower()
+    return any(token.startswith(p) for p in ("прошл", "пред", "prev", "last", "-1", "1"))
+
+
+async def _build_myweek(ctx: ContextTypes.DEFAULT_TYPE, username: str,
+                        prev: bool) -> tuple[str | None, InlineKeyboardMarkup | None, str | None]:
+    """Собирает (text, markup, error) для недельного отчёта партнёра."""
+    net = await _network(ctx)
+    partner = net.directory.by_username(username or "")
+    if partner is None:
+        return None, None, (
+            "Не нашёл твой профиль на листе «Партнёры». Напиши, пожалуйста, Полине Кунегиной "
+            "(@Polina_Kunegina) или Наталье Сергиенко (@Natalya_Sergienko), чтобы подключить твою вкладку."
+        )
+    stats = next((s for s in net.stats if s.name == partner.name), None)
+    if stats is None:
+        return None, None, (
+            "Твоя персональная вкладка сейчас готовится и появится в течение часа. "
+            "Я сразу смогу собирать по ней сводки."
+        )
+    _, _, tab = net.tab_ref(partner.name)
+    start, end = prev_sat_fri_week(net.today) if prev else sat_fri_week(net.today)
+    other_s, other_e = sat_fri_week(net.today) if prev else prev_sat_fri_week(net.today)
+    money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+    turnover = compute_turnover(partner.name, start, end, money_items, tree, unmatched)
+    plan = _store(ctx).get_weekly_plan(start.isoformat(), partner.name)
+    text = render_partner_weekly(stats, tab, start, end, turnover, plan, net.tab_url(partner.name))
+    if prev:
+        btn = InlineKeyboardButton(f"Текущая неделя ({week_label(other_s, other_e)})", callback_data="myweek:cur:edit")
+    else:
+        btn = InlineKeyboardButton(f"Прошлая неделя ({week_label(other_s, other_e)})", callback_data="myweek:prev:edit")
+    return text, InlineKeyboardMarkup([[btn]]), None
+
+
+async def cmd_myweek(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    prev = _wants_prev_week(ctx.args)
+    text, markup, err = await _build_myweek(ctx, update.effective_user.username or "", prev=prev)
+    if err:
+        await update.effective_message.reply_text(err)
+        return
+    await ctx.bot.send_message(update.effective_chat.id, text, parse_mode=ParseMode.HTML,
+                               reply_markup=markup, disable_web_page_preview=True)
+
+
+async def on_myweek_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    parts = (q.data or "").split(":")
+    prev = len(parts) >= 2 and parts[1] == "prev"
+    mode = parts[2] if len(parts) >= 3 else "edit"
+    text, markup, err = await _build_myweek(ctx, update.effective_user.username or "", prev=prev)
+    if err:
+        await q.message.reply_text(err)
+        return
+    if mode == "new":
+        await ctx.bot.send_message(q.message.chat_id, text, parse_mode=ParseMode.HTML,
+                                   reply_markup=markup, disable_web_page_preview=True)
+    else:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML,
+                                  reply_markup=markup, disable_web_page_preview=True)
 
 
 async def cmd_bindchat(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1193,6 +1264,7 @@ def main() -> None:
     app.add_handler(CommandHandler("report", cmd_report))
     app.add_handler(CommandHandler("week", cmd_week))
     app.add_handler(CommandHandler("mine", cmd_mine))
+    app.add_handler(CommandHandler("myweek", cmd_myweek))
     app.add_handler(CommandHandler("bindchat", cmd_bindchat))
     app.add_handler(CommandHandler("remindchat", cmd_remindchat))
     app.add_handler(CommandHandler("setsheet", cmd_setsheet))
@@ -1214,6 +1286,7 @@ def main() -> None:
     app.add_handler(CommandHandler("promote", cmd_promote))
     app.add_handler(build_plan_handler(_plan_context, _save_plans_sheet))
     app.add_handler(CallbackQueryHandler(on_join_button, pattern=r"^join$"))
+    app.add_handler(CallbackQueryHandler(on_myweek_button, pattern=r"^myweek:(cur|prev)(?::(new|edit))?$"))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
                                    on_private_text))
 

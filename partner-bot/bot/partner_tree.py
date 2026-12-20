@@ -32,11 +32,30 @@ def sat_fri_week(d: date) -> tuple[date, date]:
     return start, start + timedelta(days=6)
 
 
+def prev_sat_fri_week(d: date) -> tuple[date, date]:
+    """Прошлая отчётная неделя Сб-Пт перед неделей, в которой находится d."""
+    start, _ = sat_fri_week(d)
+    prev_end = start - timedelta(days=1)
+    return prev_end - timedelta(days=6), prev_end
+
+
 def next_sat_fri_week(d: date) -> tuple[date, date]:
     """Следующая отчётная неделя Сб-Пт после недели, в которой находится d."""
     _, end = sat_fri_week(d)
     nxt_start = end + timedelta(days=1)
     return nxt_start, nxt_start + timedelta(days=6)
+
+
+def period_hours(tab: PartnerTab | None, start: date, end: date) -> dict[str, float]:
+    """Сумма факта часов по процессам ровно за [start, end] из блока «Мои часы по дням»."""
+    if not tab or not tab.days:
+        return {}
+    acc: dict[str, float] = {}
+    for d, dp in tab.days.items():
+        if start <= d <= end and dp.fact:
+            for k, v in dp.fact.items():
+                acc[k] = acc.get(k, 0.0) + v
+    return acc
 
 
 def week_label(start: date, end: date) -> str:
@@ -375,8 +394,9 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         else:
             out.append(f"4. Продажи в сетке: <b>{_plan_vs_fact(0, p_net_tot, rub=True) if p_net_tot else '0'}</b>")
 
-    if s.week and sum(s.week.values()) > 0:
-        out.append(f"Время за неделю: {_hours_line(s.week)} ч")
+    hours = period_hours(tab, start, end) if (tab and tab.days) else s.week
+    if hours and sum(hours.values()) > 0:
+        out.append(f"Время за неделю: {_hours_line(hours)} ч")
 
     if turnover and turnover.unmarked_cash:
         out += ["", "Оплаты в кассе, которых пока нет на твоей вкладке:"]

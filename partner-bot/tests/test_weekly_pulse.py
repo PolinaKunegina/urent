@@ -7,9 +7,10 @@ from bot.money import MATCHED, Cash, keep_partner_marks
 from bot.network import compute_partner
 from bot.partner_tree import (PartnerTree, cell_url, compute_turnover, count_touches,
                               next_sat_fri_week, no_touch_links, parse_mentors,
-                              planned_repeat_touches, render_managers_morning,
-                              render_managers_weekly, render_partner_daily,
-                              render_partner_weekly, sat_fri_week, week_label)
+                              period_hours, planned_repeat_touches, prev_sat_fri_week,
+                              render_managers_morning, render_managers_weekly,
+                              render_partner_daily, render_partner_weekly, sat_fri_week,
+                              week_label)
 from bot.partners import Partner
 from bot.sheets import Lead, Touch
 from bot.store import Store
@@ -302,3 +303,46 @@ def test_bot_guide_tab_content_and_formatting():
     assert all("—" not in text for _, text in BOT_GUIDE)
     reqs = bot_guide_requests(10)
     assert len(reqs) == 2 + len(BOT_GUIDE)
+
+
+def test_prev_sat_fri_week_and_myweek_period_hours():
+    from bot.main import _wants_prev_week
+
+    for offset in range(7):
+        d = date(2026, 12, 19) + timedelta(days=offset)
+        assert prev_sat_fri_week(d) == (date(2026, 12, 12), date(2026, 12, 18))
+
+    assert _wants_prev_week(["прошл"]) is True
+    assert _wants_prev_week(["прошлая"]) is True
+    assert _wants_prev_week(["prev"]) is True
+    assert _wants_prev_week(["-1"]) is True
+    assert _wants_prev_week([]) is False
+    assert _wants_prev_week(["тек"]) is False
+
+    prev_s, prev_e = date(2026, 12, 12), date(2026, 12, 18)
+    cur_s, cur_e = date(2026, 12, 19), date(2026, 12, 25)
+    tab = PartnerTab(
+        name="Петрова Анна",
+        clients=[
+            Lead(row=5, number="1", name="Котова Вера",
+                 touches=[Touch(1, date(2026, 12, 14), ""), Touch(2, date(2026, 12, 17), "")]),
+        ],
+        days={
+            date(2026, 12, 14): DayPlan(date(2026, 12, 14), {}, {"attract": 2.0, "warmup": 1.0}),
+            date(2026, 12, 17): DayPlan(date(2026, 12, 17), {}, {"warmup": 0.5}),
+        },
+    )
+    st = compute_partner(tab, date(2026, 12, 20))
+    assert period_hours(tab, prev_s, prev_e) == {"attract": 2.0, "warmup": 1.5}
+    assert period_hours(tab, cur_s, cur_e) == {}
+
+    prev_report = render_partner_weekly(st, tab, prev_s, prev_e)
+    assert "Недельный отчёт (Сб 12.12 - Пт 18.12)" in prev_report
+    assert "Первые касания с новыми лидами: <b>1</b>" in prev_report
+    assert "Повторные касания за неделю: <b>1</b>" in prev_report
+    assert "Время за неделю: привлечение 2 · прогрев 1,5 · закрытие 0 ч" in prev_report
+
+    cur_report = render_partner_weekly(st, tab, cur_s, cur_e)
+    assert "Недельный отчёт (Сб 19.12 - Пт 25.12)" in cur_report
+    assert "Первые касания с новыми лидами: <b>0</b>" in cur_report
+    assert "Время за неделю" not in cur_report
