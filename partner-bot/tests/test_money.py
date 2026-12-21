@@ -285,3 +285,64 @@ def test_network_tab_format_requests():
     assert bf == {"sheetId": 777, "startRowIndex": 0, "endRowIndex": 200,
                   "startColumnIndex": 0, "endColumnIndex": len(NETWORK_HEAD)}
     assert any(r.get("repeatCell", {}).get("cell", {}).get("userEnteredFormat", {}).get("numberFormat", {}).get("pattern") == '#,##0" ₽"' for r in reqs)
+
+
+def _book(day, partner, client, product="Книга ЛУ", price=5000, **kw):
+    return Deal(day, partner, client, product, price, stage="вход", **kw)
+
+
+def _paid(day, payer, number, partner="Петрова Анна", email="", product="Книга ЛУ"):
+    return Cash(day, payer, email, "Создание книги личной уникальности", 5000, 5000, 0, number=number,
+                partner=partner, source="админка", product=product)
+
+
+def test_same_sale_written_differently_counts_once():
+    """Партнёр записал клиента по-своему, в оплате имя короче, в другом порядке или уменьшительное."""
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(16), "Петрова Анна", "Ромашкин Николай"), _book(d(18), "Петрова Анна", "Наталья Лугова"),
+             _book(d(16), "Петрова Анна", "Вера Баня"), _book(d(17), "Котов Олег", "Сергей Полев"),
+             _book(d(20), "Котов Олег", 'Дмитрий "клуб"', "Маленький продукт (уточнить)", None)]
+    cash = [_paid(d(14), "Николай", "1"), _paid(d(17), "Наташа", "2", product='Трек "Игра в себя"'),
+            _paid(d(14), "Вера", "3"), _paid(d(13), "Полев Сергей", "4", partner=""),
+            _paid(d(16), "Дмитрий", "5", partner="Котов Олег")]
+    reconcile(deals, cash)
+    assert [x.purchase_no for x in deals] == ["1", "2", "3", "4", "5"]
+    assert all(c.check == MATCHED for c in cash)
+    assert deals[0].day == d(14)                          # в периоде считаем по дате оплаты
+    assert deals[4].product == "Книга ЛУ" and deals[4].paid == 5000
+    rows = money_rows(deals, cash)[1:]
+    assert len(rows) == 5 and sum(r[3] for r in rows) == 25000
+
+
+def test_different_people_are_not_glued():
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(18), "Петрова Анна", "Мария @masha"),              # оплаты нет вовсе
+             _book(d(17), "Петрова Анна", "Лесная Олеся"),              # тёзка платила полтора месяца назад
+             _book(d(16), "Петрова Анна", "Ольга"),                     # тёзка у другого партнёра
+             _book(d(16), "Петрова Анна", "Марина Белова")]             # та же фамилия, другое имя
+    cash = [_paid(date(2026, 10, 30), "Полевая Олеся", "1"), _paid(d(15), "Ольга", "2", partner="Котов Олег"),
+            _paid(d(16), "Белова Инна", "3")]
+    reconcile(deals, cash)
+    assert not any(x.purchase_no for x in deals)
+    assert all(x.check.startswith("⚠ у партнёра продажа") for x in deals)
+    assert len(money_rows(deals, cash)) - 1 == 7
+
+
+def test_other_surname_matches_only_when_single_candidate():
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(16), "Петрова Анна", "Луговой Дима")]
+    reconcile(deals, [_paid(d(14), "Иванович Полев Дмитрий", "1")])
+    assert deals[0].purchase_no == "1" and "Полев" in deals[0].check          # видно, с кем связали
+    deals = [_book(d(16), "Петрова Анна", "Луговой Дима")]
+    reconcile(deals, [_paid(d(14), "Полев Дмитрий", "1"), _paid(d(15), "Лесной Дмитрий", "2")])
+    assert deals[0].purchase_no == ""
+
+
+def test_email_in_contact_wins_and_later_package_is_linked():
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(5), "Петрова Анна", "Марина", contact="тг @m, marina@example.com")]
+    cash = [_paid(d(5), "Марина", "1"), _paid(d(1), "М. Б.", "2", partner="Котов Олег", email="marina@example.com"),
+            Cash(d(20), "М. Б.", "marina@example.com", "Пакет", 95000, number="3", product="Пакет ментора")]
+    reconcile(deals, cash)
+    assert deals[0].purchase_no == "2"
+    assert money_rows(deals, cash)[1][5] == "Пакет ментора · 20.12"           # конверсия вход → пакет не теряется

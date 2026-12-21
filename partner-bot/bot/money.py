@@ -59,6 +59,8 @@ class Deal:
     later: str = ""
     purchase_no: str = ""
     stage: str = ""
+    contact: str = ""          # «Контакт» из воронки: почта в нём точнее всего связывает клиента с оплатой
+    email: str = ""            # почта плательщика, если оплата нашлась
 
 
 @dataclass
@@ -211,7 +213,8 @@ def funnel_deals(tabs: list, modes: dict, products: Products, today: date,
                 day, how = (max(past) if past else today), "дата примерно (по касанию)"
             p = products.by_name(prod)
             deals.append(Deal(day, t.name, c.name, prod, p.price if p else None, None, how,
-                              stage=(p.stage if p and getattr(p, "stage", "") else _guess_stage(prod))))
+                              stage=(p.stage if p and getattr(p, "stage", "") else _guess_stage(prod)),
+                              contact=getattr(c, "contact", "") or ""))
     return deals
 
 
@@ -243,23 +246,89 @@ def mark_later(deals: list[Deal]) -> None:
                 d.later = f"{x.product} · {x.day:%d.%m}"
 
 
+# Уменьшительные → полное имя: партнёр пишет «Дима», в оплате «Дмитрий»
+_SHORT_NAMES = {
+    "александр": "саша шура", "алексей": "леша", "анастасия": "настя", "анатолий": "толя", "андрей": "",
+    "анна": "аня", "антон": "тоша", "борис": "боря", "вадим": "", "валентина": "валя", "валерия": "лера",
+    "василий": "вася", "вера": "", "виктор": "витя", "виктория": "вика", "владимир": "вова володя",
+    "галина": "галя", "дарья": "даша", "дмитрий": "дима митя", "евгений": "женя", "екатерина": "катя",
+    "елена": "лена алена", "иван": "ваня", "игорь": "", "илья": "", "ирина": "ира", "кирилл": "",
+    "константин": "костя", "ксения": "ксюша", "людмила": "люда мила", "любовь": "люба", "максим": "макс",
+    "марина": "", "мария": "маша", "михаил": "миша", "надежда": "надя", "наталья": "наташа наталия",
+    "николай": "коля", "олег": "", "олеся": "леся", "ольга": "оля", "павел": "паша", "петр": "петя",
+    "роман": "рома", "светлана": "света", "сергей": "сережа", "софья": "соня софия", "татьяна": "таня",
+    "юлия": "юля", "юрий": "юра", "яна": "",
+}
+_FULL_NAME = {v: full for full, short in _SHORT_NAMES.items() for v in [full, *short.split()]}
+_PATRONYMIC = re.compile(r"(?:ович|евич|ьич|овна|евна|ична|инична)$")
+
+
+def _name_words(name: str) -> set[str]:
+    """Слова имени в одном виде: без ников, кавычек, скобок и отчеств; «Наташа» = «Наталья»."""
+    s = re.sub(r"\"[^\"]*\"|«[^»]*»|\([^)]*\)|@\S+", " ", str(name or "").lower().replace("ё", "е"))
+    words = [w for w in re.findall(r"[a-zа-я]+", s) if len(w) > 1]
+    return {_FULL_NAME.get(w, w) for w in words if not _PATRONYMIC.search(w)}
+
+
+def _same_product(d: Deal, c: Cash) -> bool:
+    """Один товар: то же название или обе покупки «вход» — книга и трек продаются под разными именами."""
+    name = (c.product or c.item).strip().lower()
+    return d.product.strip().lower() == name or (d.stage == "вход" and _guess_stage(name) == "вход")
+
+
+def _match_level(d: Deal, c: Cash) -> int | None:
+    """Насколько уверенно сделка и оплата — одна покупка: 0 — почта, 1 — имя с фамилией,
+    2 — имя у того же партнёра, 3 — то же, но фамилии разные (в воронке и в оплате записан по-разному)."""
+    if not _same_product(d, c):
+        return None
+    gap = abs((d.day - c.day).days)
+    if c.email and c.email.strip().lower() in re.findall(r"[\w.+-]+@[\w.-]+\w", d.contact.lower()):
+        return 0 if gap <= 60 else None
+    dn, cn = _name_words(d.client), _name_words(c.payer)
+    common = dn & cn
+    if len(common) >= 2:
+        return 1 if gap <= 60 else None
+    if not common or not d.partner or d.partner != c.partner:
+        return None
+    if not (dn - common and cn - common):
+        return 2 if gap <= 21 else None
+    return 3 if gap <= 3 and common & set(_SHORT_NAMES) else None
+
+
 def reconcile(deals: list[Deal], cash: list[Cash]) -> None:
-    """Сделка ↔ оплата по имени клиента и продукту: сумма — из кассы; несовпадения подписываем."""
-    free = cash
+    """Сделка ↔ оплата: одна покупка считается один раз. Сумма и дата — из кассы; несовпадения подписываем."""
+    pairs: dict[int, tuple[int, str]] = {}
     used = set()
-    for d in deals:
+    for n, d in enumerate(deals):                            # имя целиком и товар совпали дословно
         name = d.client.strip().lower()
-        hit = next((i for i, c in enumerate(free) if i not in used and name and name in c.payer.lower()
+        hit = next((i for i, c in enumerate(cash) if i not in used and name and name in c.payer.lower()
                     and d.product.lower().split()[0] in c.item.lower()), None)
         if hit is not None:
             used.add(hit)
-            c = free[hit]
-            d.paid, d.paid_from, d.purchase_no, d.check = c.amount, "касса", c.number, "✓"
+            pairs[n] = (hit, "✓")
+    found = [(level, abs((d.day - c.day).days), n, i) for n, d in enumerate(deals) if n not in pairs
+             for i, c in enumerate(cash) if i not in used and (level := _match_level(d, c)) is not None]
+    for level in range(4):                                   # от надёжных к слабым, внутри — ближайшие по дате
+        left = [f for f in sorted(found) if f[0] == level and f[2] not in pairs and f[3] not in used]
+        for _, _, n, i in left:
+            if n in pairs or i in used:
+                continue
+            if level == 3 and (sum(f[2] == n for f in left) > 1 or sum(f[3] == i for f in left) > 1):
+                continue                                     # кандидатов несколько — не гадаем
+            used.add(i)
+            pairs[n] = (i, "✓" if level < 3 else f"✓ по имени и дате, в оплате: {cash[i].payer}")
+    for n, d in enumerate(deals):
+        if n in pairs:
+            c = cash[pairs[n][0]]
+            d.paid, d.paid_from, d.purchase_no, d.check = c.amount, "касса", c.number, pairs[n][1]
+            d.day, d.email = c.day, c.email
+            if "уточнить" in d.product:                      # партнёр не выбрал продукт — берём из оплаты
+                d.product = c.product or c.item
             c.check = MATCHED
         else:
             d.paid = d.price
             d.paid_from = d.paid_from or "по справочнику"
-            d.check = "⚠ у партнёра продажа, оплаты в кассе нет" if d.stage == "пакет" else ""
+            d.check = "⚠ у партнёра продажа, оплаты в кассе нет" if d.stage in ("пакет", "вход") else ""
     for i, c in enumerate(cash):
         if i not in used and not c.check and not c.item.startswith("Оргвзнос"):
             c.check = "⚠ деньги пришли, у партнёра пусто"
@@ -362,9 +431,10 @@ def money_rows(deals: list[Deal], cash: list[Cash], products=None) -> list[list]
     items += [[c.day, c.partner, c.product or c.item, c.amount or 0, stage(c.product or c.item), "",
                (c.email or c.payer).strip().lower()] for c in cash if c.check != MATCHED]
     by_buyer: dict[str, list] = {}
-    for r in items:
-        if r[6]:
-            by_buyer.setdefault(r[6], []).append(r)
+    emails = [d.email.strip().lower() for d in deals] + [""] * (len(items) - len(deals))
+    for r, email in zip(items, emails):
+        for key in {r[6], email} - {""}:                     # найденная оплата связывает имя из воронки с почтой
+            by_buyer.setdefault(key, []).append(r)
     for rs in by_buyer.values():
         for r in rs:
             if r[4] == "вход":
