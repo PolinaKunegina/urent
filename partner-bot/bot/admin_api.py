@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import requests
@@ -23,6 +24,10 @@ STATUS = {"paid": "оплачена", "pending": "ждёт оплаты", "faile
 
 class AdminError(Exception):
     pass
+
+
+NET_TRIES = 3                           # админка иногда не отвечает: чтение повторяем, прежде чем сдаться
+NET_PAUSE = 3
 
 
 class Admin:
@@ -49,11 +54,21 @@ class Admin:
         self.login()
 
     def get(self, path: str, **query):
+        for n in range(1, NET_TRIES + 1):
+            try:
+                return self._get(path, **query)
+            except (requests.Timeout, requests.ConnectionError):
+                if n == NET_TRIES:
+                    raise
+                log.warning("Админка не ответила на %s, попытка %d из %d", path, n, NET_TRIES)
+                time.sleep(NET_PAUSE * n)
+
+    def _get(self, path: str, **query):
         if not self.access:
             self.login()
         for attempt in range(2):
             r = self.s.get(f"{BASE}{path}", params=query, headers={"Authorization": f"Bearer {self.access}",
-                                                                   "Accept": "application/json"}, timeout=60)
+                                                                   "Accept": "application/json"}, timeout=30)
             if r.status_code == 401 and attempt == 0:
                 self._renew()
                 continue
@@ -109,6 +124,8 @@ def lookup_referrers(admin: "Admin", emails: set[str], now: datetime | None = No
             break
         except Exception:
             log.exception("Админка: реферер %s не получен", e)
+            if hit:
+                out[e] = hit[0]                 # прошлый ответ лучше пустого: без партнёра продажа задвоится
             continue
         _REF_CACHE[e] = (ref, now)
         out[e] = ref

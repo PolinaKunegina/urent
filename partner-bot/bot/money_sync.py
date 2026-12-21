@@ -84,8 +84,12 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
             numbers = {c.number for c in got if c.number}
             cash = got + [c for c in cash if c.number not in numbers]     # оргвзнос из трекера, если в админке его нет
         except Exception as exc:
+            # без админки касса неполная и без партнёров: цифры были бы неверными, поэтому оставляем прошлые
             log.exception("Админка: оплаты не получены")
-            warnings.append(f"Оплаты из админки не получены: {exc}")
+            warnings.append("Админка не ответила, показаны данные прошлого обновления")
+            sh.put("'_расчёт'!T4", [["; ".join(warnings)]], raw=True)
+            log.warning("«Деньги» не переписаны: %s", exc)
+            return warnings
 
     tabs_ids = sh.tabs()
     if MANUAL_CASH_TAB not in tabs_ids:

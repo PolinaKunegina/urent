@@ -346,3 +346,56 @@ def test_email_in_contact_wins_and_later_package_is_linked():
     reconcile(deals, cash)
     assert deals[0].purchase_no == "2"
     assert money_rows(deals, cash)[1][5] == "Пакет ментора · 20.12"           # конверсия вход → пакет не теряется
+
+
+def test_admin_get_retries_when_silent(monkeypatch):
+    import pytest
+    import requests
+    from bot import admin_api
+
+    class Session:
+        def __init__(self, fails):
+            self.fails, self.calls = fails, 0
+
+        def get(self, *a, **k):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise requests.ReadTimeout("тишина")
+            r = requests.Response()
+            r.status_code, r._content = 200, b'{"items": [], "total": 0}'
+            return r
+
+    monkeypatch.setattr(admin_api.time, "sleep", lambda s: None)
+    ok, dead = admin_api.Admin("a", "b", Session(2)), admin_api.Admin("a", "b", Session(9))
+    ok.access = dead.access = "t"
+    assert ok.purchases() == [] and ok.s.calls == 3
+    with pytest.raises(requests.Timeout):
+        dead.purchases()
+    assert dead.s.calls == 3
+
+
+def test_sheet_keeps_last_numbers_when_admin_is_down(monkeypatch):
+    from types import SimpleNamespace as NS
+    from bot import admin_api, events_sync, money_sync
+    puts = []
+
+    class FakeSheet:
+        def __init__(self, *a):
+            pass
+
+        def get_values(self, rng):
+            return []
+
+        def put(self, rng, rows, raw=False):
+            puts.append((rng, rows))
+
+    def down(*a, **k):
+        raise TimeoutError("тишина")
+
+    monkeypatch.setattr(money_sync, "Sheet", FakeSheet)
+    monkeypatch.setattr(events_sync, "parse_event_rows", lambda rows: [])
+    monkeypatch.setattr(admin_api, "admin_cash", down)
+    net = NS(today=TODAY, books=[NS(sandbox=False, directory=DIR, sheet_id="s", gids={}, tabs=[])])
+    warnings = money_sync.run(None, None, net, "money", admin=object())
+    assert puts == [("'_расчёт'!T4", [["Админка не ответила, показаны данные прошлого обновления"]])]
+    assert len(warnings) == 1
