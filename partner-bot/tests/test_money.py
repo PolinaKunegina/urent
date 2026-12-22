@@ -399,3 +399,34 @@ def test_sheet_keeps_last_numbers_when_admin_is_down(monkeypatch):
     warnings = money_sync.run(None, None, net, "money", admin=object())
     assert puts == [("'_расчёт'!T4", [["Админка не ответила, показаны данные прошлого обновления"]])]
     assert len(warnings) == 1
+
+
+def test_partner_typed_product_goes_through_synonyms():
+    """Партнёр стёр выпадающий список и написал по-своему: сделка всё равно идёт под названием справочника."""
+    from datetime import date
+    from bot.money import Products, funnel_deals
+    from bot.products import Product
+    from bot.sheets import Lead, Touch
+    from bot.workbook import PartnerTab
+
+    prods = Products([Product("Книга ЛУ", 5000, stage="вход",
+                              aliases=["Книга личной уникальности", "КЛУ", "Создание книги"]),
+                      Product("Пакет ментора", 95000, aliases=["Пакет партнёра"])])
+    assert prods.canonical("книга  личной уникальности") == "Книга ЛУ"
+    assert prods.canonical("клу") == "Книга ЛУ"
+    assert prods.canonical("Создание книги личной уникальности с Киром") == "Книга ЛУ"
+    assert prods.canonical("Пакет партнера") == "Пакет ментора"
+    assert prods.canonical("Марафон") == "Марафон"          # незнакомое не трогаем
+
+    def lead(row, name, product):
+        l = Lead(row=row, number=str(row), name=name, status="Купил", touches=[Touch(1, date(2026, 12, 14), "")])
+        l.product = product
+        return l
+    tab = PartnerTab(name="Петрова Анна", clients=[lead(5, "Котова Вера", "книга личной уникальности"),
+                                                   lead(6, "Лисина Ада", "Марафон")])
+    # в журнале покупок продукт записан так, как его ввёл партнёр: дата из журнала не теряется
+    seen = [(1, "Петрова Анна", "Котова Вера", "книга личной уникальности", "2026-12-10")]
+    deals = funnel_deals([tab], {}, prods, date(2026, 12, 15), seen)
+    assert [(d.product, d.price, d.stage) for d in deals][0] == ("Книга ЛУ", 5000, "вход")
+    assert deals[0].day == date(2026, 12, 10)
+    assert deals[1].product == "Марафон"

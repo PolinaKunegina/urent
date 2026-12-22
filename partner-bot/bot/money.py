@@ -99,6 +99,18 @@ class Products:
         n = (name or "").strip().lower()
         return next((p for p in self.rows if p.name.strip().lower() == n), None)
 
+    def canonical(self, name: str) -> str:
+        """Как продукт записали руками или как он называется в админке → название из справочника.
+        Сверяем с названием и синонимами (колонка H листа «Продукты»); совпадение целиком или по началу:
+        «Создание книги… с Киром» тоже книга. Незнакомое название возвращаем как есть."""
+        key = lambda x: re.sub(r"\s+", " ", str(x or "").strip().lower().replace("ё", "е"))
+        n = key(name)
+        if not n:
+            return name
+        rules = sorted(((key(a), p.name) for p in self.rows for a in [p.name, *(p.aliases or [])] if key(a)),
+                       key=lambda r: -len(r[0]))
+        return next((full for a, full in rules if n == a or n.startswith(a)), name)
+
 
 def _num(x) -> float | None:
     s = re.sub(r"[^\d,.\-]", "", str(x or "")).replace(",", ".")
@@ -205,7 +217,8 @@ def funnel_deals(tabs: list, modes: dict, products: Products, today: date,
             prod = _product_for(c, products)
             if not prod:
                 continue
-            d = seen.get((t.name, c.name, prod))
+            raw, prod = prod, products.canonical(prod)     # «книга ЛУ» руками → «Книга ЛУ» из справочника
+            d = seen.get((t.name, c.name, raw)) or seen.get((t.name, c.name, prod))
             if d:
                 day, how = date.fromisoformat(d), ""
             else:
@@ -816,10 +829,6 @@ def sale_row(sale: dict) -> list:
 def normalize_products(cash: list[Cash], products) -> None:
     """Названия из админки и уведомлений → продукты справочника: «Пакет партнёра» → «Пакет ментора».
     Совпадение по началу названия: «Создание книги… с Киром» тоже книга."""
-    rules = sorted(((a.lower(), p.name) for p in products.rows for a in [p.name, *(p.aliases or [])]),
-                   key=lambda r: -len(r[0]))
     for c in cash:
-        name = (c.product or "").strip().lower()
-        hit = next((n for a, n in rules if name == a or name.startswith(a)), None)
-        if hit:
-            c.product = hit
+        if (c.product or "").strip():
+            c.product = products.canonical(c.product)
