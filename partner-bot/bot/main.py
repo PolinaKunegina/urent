@@ -26,7 +26,7 @@ from .onboarding import OnboardingError, add_partner, clean_name, give_access, p
 from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
                            parse_money_sheet_snapshot, prev_sat_fri_week,
                            render_friday_reminder, render_managers_morning,
-                           render_managers_weekly, render_partner_daily,
+                           render_managers_weekly, render_partner_daily, render_plans_all,
                            render_partner_weekly, sat_fri_week, week_label)
 from .report import load_network, morning_text, sync, weekly_text
 from .store import Store
@@ -65,6 +65,8 @@ HELP = (
     "Для руководителей:\n"
     "/report  Утренняя сводка сейчас\n"
     "/week  Итоги недели (Сб-Пт) сейчас (сами приходят по пятницам в 19:00)\n"
+    "/plan_all  Планы всех партнёров и сверка с фактом на сегодня; /plan_all прошл за прошлую неделю, "
+    "/plan_all след планы на следующую\n"
     "/status  Проверка настроек\n"
     "/bindchat  Отправить в чате (или теме), куда слать напоминания\n"
     "/pause  Пауза рассылок (до завтра 12:00, /pause 10.11.2027 до даты, /pause стоп без срока; /resume включить)\n"
@@ -546,6 +548,63 @@ async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
                                   net.main_url(), money_items=money_items)
     await _send(ctx, update.effective_chat.id, text)
+
+
+_PLAN_ALL_RE = r"(?i)^/plan(?:@\w+)?[\s_-]*all\b"
+
+
+def _plan_all_mode(text: str) -> str:
+    """cur | prev | next по хвосту команды: «/plan_all прошл», «/plan-all след»."""
+    tail = re.sub(r"(?i)^/plan[\s_-]*all(?:@\w+)?", "", (text or "").strip()).strip().lower()
+    if any(tail.startswith(p) for p in ("прошл", "пред", "prev", "last", "-1")):
+        return "prev"
+    if any(tail.startswith(p) for p in ("след", "буд", "next", "+1")):
+        return "next"
+    return "cur"
+
+
+async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[str, InlineKeyboardMarkup]:
+    net = await _network(ctx, with_gids=False)
+    weeks = {"cur": sat_fri_week(net.today), "prev": prev_sat_fri_week(net.today),
+             "next": next_sat_fri_week(net.today)}
+    start, end = weeks[mode]
+    tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
+    turnovers = {}
+    if start <= net.today:
+        money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
+        fact_end = min(end, net.today)
+        turnovers = {s.name: compute_turnover(s.name, start, fact_end, money_items, tree, unmatched)
+                     for s in net.reporting}
+    plans = {p["partner"]: p for p in _store(ctx).get_weekly_plans(start.isoformat())}
+    text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers)
+    labels = {"prev": "Прошлая неделя", "cur": "Сегодня", "next": "Планы на следующую"}
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(labels[m], callback_data=f"planall:{m}")
+                                    for m in ("prev", "cur", "next") if m != mode]])
+    return text, markup
+
+
+async def _send_plan_all(ctx, chat_id: int, mode: str) -> None:
+    text, markup = await _build_plan_all(ctx, mode)
+    chunks = split_message(text)
+    for i, chunk in enumerate(chunks):
+        await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                                   reply_markup=markup if i == len(chunks) - 1 else None)
+
+
+async def cmd_plan_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/plan_all: планы всех партнёров и сверка с фактом (руководителям). Понимает и /plan-all, и /plan all."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    await update.effective_message.reply_text("Собираю планы и факт...")
+    await _send_plan_all(ctx, update.effective_chat.id, _plan_all_mode(update.effective_message.text))
+
+
+async def on_plan_all_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    if not _is_manager(ctx, update):
+        return
+    await _send_plan_all(ctx, q.message.chat_id, (q.data or "").split(":")[-1])
 
 
 async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1284,6 +1343,9 @@ def main() -> None:
     app.add_handler(CommandHandler("addpartner", cmd_addpartner))
     app.add_handler(CommandHandler("access", cmd_access))
     app.add_handler(CommandHandler("promote", cmd_promote))
+    # раньше диалога /plan: иначе «/plan-all» и «/plan all» Telegram отдаст как /plan
+    app.add_handler(MessageHandler(filters.Regex(_PLAN_ALL_RE), cmd_plan_all))
+    app.add_handler(CallbackQueryHandler(on_plan_all_button, pattern=r"^planall:(cur|prev|next)$"))
     app.add_handler(build_plan_handler(_plan_context, _save_plans_sheet))
     app.add_handler(CallbackQueryHandler(on_join_button, pattern=r"^join$"))
     app.add_handler(CallbackQueryHandler(on_myweek_button, pattern=r"^myweek:(cur|prev)(?::(new|edit))?$"))

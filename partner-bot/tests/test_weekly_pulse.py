@@ -346,3 +346,54 @@ def test_prev_sat_fri_week_and_myweek_period_hours():
     assert "Недельный отчёт (Сб 19.12 - Пт 25.12)" in cur_report
     assert "Первые касания с новыми лидами: <b>0</b>" in cur_report
     assert "Время за неделю" not in cur_report
+
+
+def test_plans_all_reconciliation_and_next_week():
+    from bot.main import _PLAN_ALL_RE, _plan_all_mode
+    from bot.partner_tree import TurnoverSummary, render_plans_all
+    import re
+
+    start, end = date(2026, 12, 19), date(2026, 12, 25)
+    today = date(2026, 12, 23)                      # среда, 5-й день недели Сб-Пт
+    tab_anna = PartnerTab(
+        name="Петрова Анна", next_date_col=4,
+        clients=[
+            Lead(row=5, number="1", name="Котова Вера",
+                 touches=[Touch(1, date(2026, 12, 20), ""), Touch(2, date(2026, 12, 22), "")]),
+            # касание в четверг: на среду в факт ещё не идёт
+            Lead(row=6, number="2", name="Лисина Ада", touches=[Touch(1, date(2026, 12, 24), "")]),
+        ],
+    )
+    tab_orlov = PartnerTab(name="Орлов Пётр", clients=[
+        Lead(row=5, number="1", name="Зуев Марк", touches=[Touch(1, date(2026, 12, 21), "")])])
+    stats = [compute_partner(tab_anna, today), compute_partner(tab_orlov, today)]
+    tabs = {"Петрова Анна": tab_anna, "Орлов Пётр": tab_orlov}
+    plan = {"partner": "Петрова Анна", "first_touches": 10, "repeat_touches": 5,
+            "personal_sales": [{"product": "Книга ЛУ", "count": 7, "price": 5000, "total": 35000},
+                               {"product": "Пакет ментора", "count": 1, "price": 95000, "total": 95000}],
+            "personal_total": 130000, "network_sales": [], "network_total": 0}
+    turn = {"Петрова Анна": TurnoverSummary("Петрова Анна", personal_count=1, personal_total=5000)}
+
+    cur = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
+    assert "План и факт на 23.12, среда" in cur and "день 5 из 7" in cur
+    assert "план сдали 1 из 2" in cur
+    assert "🔴 Привлечение: <b>1 из 10</b> · 10%" in cur          # к 5-му дню ждём 71% плана
+    assert "💰 Деньги: <b>5 000 из 130 000 ₽</b> · 4%" in cur
+    assert "🔴 <b>Отстают от плана · 1</b>" in cur
+    assert "привл. <b>1/10</b> · прогрев <b>1/5</b> · продажи <b>1/8</b>" in cur
+    assert "⚪ <b>Без плана · 1</b>" in cur and "Орлов П.: привл. 1 · прогрев 0" in cur
+    assert "—" not in cur
+
+    nxt = render_plans_all(stats, tabs, date(2026, 12, 26), date(2027, 1, 1), today, {"Петрова Анна": plan})
+    assert "Планы на следующую неделю" in nxt and "1/10" not in nxt
+    assert "привл. <b>10</b> · прогрев <b>5</b> · продажи <b>8</b> на 130 000 ₽" in nxt
+    assert "Книга ЛУ 7, Пакет ментора 1" in nxt and "Не сдали план · 1" in nxt
+
+    past = render_plans_all(stats, tabs, start, end, date(2026, 12, 27), {"Петрова Анна": plan}, turn)
+    assert "за прошлую неделю" in past and "привл. <b>2/10</b>" in past and "Цвет считает темп" not in past
+
+    for text, mode in [("/plan_all", "cur"), ("/plan-all прошлая", "prev"), ("/plan all след", "next"),
+                       ("/planall@pulse_bot next", "next"), ("/plan_all@pulse_bot прошл", "prev")]:
+        assert re.search(_PLAN_ALL_RE, text), text
+        assert _plan_all_mode(text) == mode, text
+    assert not re.search(_PLAN_ALL_RE, "/plan") and not re.search(_PLAN_ALL_RE, "/plan allegro")
