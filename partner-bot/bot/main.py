@@ -21,7 +21,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
 
 from .config import Config, load_config
 from .network import (e, needs_evening_ping, render_evening_chat, render_partner_status,
-                      split_message)
+                      split_message, split_rich)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
 from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
                            parse_money_sheet_snapshot, prev_sat_fri_week,
@@ -564,7 +564,7 @@ def _plan_all_mode(text: str) -> str:
 
 
 async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[str, InlineKeyboardMarkup]:
-    net = await _network(ctx, with_gids=False)
+    net = await _network(ctx)                # с gid вкладок: каждое ФИО ведёт на лист партнёра
     weeks = {"cur": sat_fri_week(net.today), "prev": prev_sat_fri_week(net.today),
              "next": next_sat_fri_week(net.today)}
     start, end = weeks[mode]
@@ -576,7 +576,9 @@ async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[st
         turnovers = {s.name: compute_turnover(s.name, start, fact_end, money_items, tree, unmatched)
                      for s in net.reporting}
     plans = {p["partner"]: p for p in _store(ctx).get_weekly_plans(start.isoformat())}
-    text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers)
+    text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers,
+                            tab_urls={s.name: net.tab_url(s.name) for s in net.reporting},
+                            report_url=net.summary_url())
     labels = {"prev": "Прошлая неделя", "cur": "Сегодня", "next": "Планы на следующую"}
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(labels[m], callback_data=f"planall:{m}")
                                     for m in ("prev", "cur", "next") if m != mode]])
@@ -585,7 +587,7 @@ async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[st
 
 async def _send_plan_all(ctx, chat_id: int, mode: str) -> None:
     text, markup = await _build_plan_all(ctx, mode)
-    chunks = split_message(text)
+    chunks = split_rich(text)
     for i, chunk in enumerate(chunks):
         await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
                                    reply_markup=markup if i == len(chunks) - 1 else None)

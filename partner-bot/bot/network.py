@@ -290,6 +290,23 @@ def summary_rows(stats: list[PartnerStats]) -> list[list]:
     return rows
 
 
+def split_rich(text: str, limit: int = 3800, max_entities: int = 90) -> list[str]:
+    """Делит HTML-сообщение по строкам. Telegram считает 4096 знаков уже без тегов и берёт
+    не больше 100 элементов разметки (жирный, курсив, ссылка) на сообщение: лишние ссылки молча пропадают."""
+    chunks, cur, size, ents = [], [], 0, 0
+    for line in text.split("\n"):
+        n = len(re.sub(r"<[^>]+>", "", line)) + 1
+        e = len(re.findall(r"<(?:b|i|a)\b", line))
+        if cur and (size + n > limit or ents + e > max_entities):
+            chunks.append("\n".join(cur).strip("\n"))
+            cur, size, ents = [], 0, 0
+        cur.append(line)
+        size, ents = size + n, ents + e
+    if cur:
+        chunks.append("\n".join(cur).strip("\n"))
+    return [c for c in chunks if c] or [text]
+
+
 def split_message(text: str, limit: int = 4000) -> list[str]:
     if len(text) <= limit:
         return [text]

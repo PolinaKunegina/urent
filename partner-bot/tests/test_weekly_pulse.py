@@ -374,26 +374,54 @@ def test_plans_all_reconciliation_and_next_week():
             "personal_total": 130000, "network_sales": [], "network_total": 0}
     turn = {"Петрова Анна": TurnoverSummary("Петрова Анна", personal_count=1, personal_total=5000)}
 
-    cur = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
-    assert "План и факт на 23.12, среда" in cur and "день 5 из 7" in cur
-    assert "план сдали 1 из 2" in cur
+    urls = {"Петрова Анна": "https://x/anna", "Орлов Пётр": "https://x/orlov"}
+    cur = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn,
+                           tab_urls=urls, report_url="https://x/svodka?a=1&b=2")
+    # заголовок ведёт на «Сводку», каждое ФИО на вкладку партнёра
+    assert '📊 <b><a href="https://x/svodka?a=1&amp;b=2">План и факт на 23.12, среда</a></b>' in cur
+    assert "день 5 из 7" in cur
+    assert 'план сдали 1 из 2: <a href="https://x/anna">Петрова А.</a>' in cur
+    assert '<b><a href="https://x/anna">Петрова Анна</a></b> · 14%' in cur
     assert "🔴 Привлечение: <b>1 из 10</b> · 10%" in cur          # к 5-му дню ждём 71% плана
     assert "💰 Деньги: <b>5 000 из 130 000 ₽</b> · 4%" in cur
     assert "🔴 <b>Отстают от плана · 1</b>" in cur
-    assert "привл. <b>1/10</b> · прогрев <b>1/5</b> · продажи <b>1/8</b>" in cur
-    assert "⚪ <b>Без плана · 1</b>" in cur and "Орлов П.: привл. 1 · прогрев 0" in cur
+    assert "привл. <b>10/1</b> · прогрев <b>5/1</b> · продажи <b>8/1</b>" in cur      # план/факт
+    assert "⚪ <b>Без плана · 1</b>" in cur
+    assert '<a href="https://x/orlov">Орлов П.</a>: привл. 0/1 · прогрев 0/0' in cur   # плана нет: 0/факт
+    assert "цифры идут как план/факт" in cur
     assert "—" not in cur
+    # без ссылок текст остаётся тем же, только без тегов <a>
+    plain = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
+    assert "<a " not in plain and "план сдали 1 из 2: Петрова А." in plain
 
     nxt = render_plans_all(stats, tabs, date(2026, 12, 26), date(2027, 1, 1), today, {"Петрова Анна": plan})
-    assert "Планы на следующую неделю" in nxt and "1/10" not in nxt
+    assert "Планы на следующую неделю" in nxt and "10/1" not in nxt and "план/факт" not in nxt
     assert "привл. <b>10</b> · прогрев <b>5</b> · продажи <b>8</b> на 130 000 ₽" in nxt
     assert "Книга ЛУ 7, Пакет ментора 1" in nxt and "Не сдали план · 1" in nxt
 
     past = render_plans_all(stats, tabs, start, end, date(2026, 12, 27), {"Петрова Анна": plan}, turn)
-    assert "за прошлую неделю" in past and "привл. <b>2/10</b>" in past and "Цвет считает темп" not in past
+    assert "за прошлую неделю" in past and "привл. <b>10/2</b>" in past and "Цвет считает темп" not in past
+    assert "цифры идут как план/факт" in past
 
     for text, mode in [("/plan_all", "cur"), ("/plan-all прошлая", "prev"), ("/plan all след", "next"),
                        ("/planall@pulse_bot next", "next"), ("/plan_all@pulse_bot прошл", "prev")]:
         assert re.search(_PLAN_ALL_RE, text), text
         assert _plan_all_mode(text) == mode, text
     assert not re.search(_PLAN_ALL_RE, "/plan") and not re.search(_PLAN_ALL_RE, "/plan allegro")
+
+
+def test_split_rich_keeps_links_under_telegram_limits():
+    """Telegram берёт не больше 100 элементов разметки на сообщение: длинный список со ссылками делим."""
+    from bot.network import split_rich
+    import re
+
+    short = "📊 <b>Заголовок</b>\nстрока"
+    assert split_rich(short) == [short]
+    lines = [f'<b><a href="https://docs.google.com/spreadsheets/d/x/edit#gid={i}">Партнёр {i}</a></b> · 50%'
+             for i in range(120)]
+    chunks = split_rich("\n".join(lines))
+    assert len(chunks) == 3
+    assert all(len(re.findall(r"<(?:b|i|a)\b", c)) <= 90 for c in chunks)
+    assert "\n".join(chunks) == "\n".join(lines)
+    long_plain = "\n".join("слово " * 50 for _ in range(30))          # 9000 знаков без разметки
+    assert all(len(c) <= 3800 for c in split_rich(long_plain))

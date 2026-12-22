@@ -21,6 +21,7 @@ from .setup_sheet import (Sheet, backfill_history, bot_guide_is_current, ensure_
                           ensure_structure, expand_history, fix_touch_columns, guide_is_current,
                           refresh_stage_criteria, repair_month_block, rewrite_bot_guide,
                           rewrite_guide, sync_modes, upgrade_contact, write_summary)
+from .setup_sheet import SUMMARY as SUMMARY_TAB
 from .sheets import fetch_xlsx, google_session, parse_partners
 from .workbook import parse_partner_tabs
 
@@ -77,6 +78,11 @@ class Network:
     def main_url(self) -> str:
         main = next((b for b in self.books if not b.sandbox), None)
         return sheet_url(main.sheet_id) if main else ""
+
+    def summary_url(self) -> str:
+        """Лист «Сводка» основной таблицы; если его gid неизвестен, сама таблица."""
+        main = next((b for b in self.books if not b.sandbox), None)
+        return sheet_url(main.sheet_id, main.gids.get(SUMMARY_TAB)) if main else ""
 
 
 def load_network(cfg: Config, today: date, session=None, local_xlsx: bytes | None = None,
