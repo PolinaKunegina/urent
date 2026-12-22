@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS weekly_plans (
     network_sales_json TEXT DEFAULT '[]',
     network_total REAL DEFAULT 0,
     updated_at TEXT,
+    source TEXT DEFAULT 'bot',      -- bot: сдан через /plan; chat: разобран из сообщения в чате
     PRIMARY KEY (week_start, partner)
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -56,6 +57,9 @@ class Store:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
+        if "source" not in {r[1] for r in self.db.execute("PRAGMA table_info(weekly_plans)")}:
+            with self.db:                       # база старше планов из чатов: добавляем колонку
+                self.db.execute("ALTER TABLE weekly_plans ADD COLUMN source TEXT DEFAULT 'bot'")
 
     def upsert_user(self, user_id: int, username: str | None, full_name: str,
                     private_ok: bool = False) -> None:
@@ -143,20 +147,20 @@ class Store:
         with self.db:
             self.db.execute(
                 "INSERT INTO weekly_plans(week_start, week_end, partner, first_touches, repeat_touches, "
-                "personal_sales_json, personal_total, network_sales_json, network_total, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "personal_sales_json, personal_total, network_sales_json, network_total, updated_at, source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(week_start, partner) DO UPDATE SET "
                 "week_end=excluded.week_end, first_touches=excluded.first_touches, "
                 "repeat_touches=excluded.repeat_touches, personal_sales_json=excluded.personal_sales_json, "
                 "personal_total=excluded.personal_total, network_sales_json=excluded.network_sales_json, "
-                "network_total=excluded.network_total, updated_at=excluded.updated_at",
+                "network_total=excluded.network_total, updated_at=excluded.updated_at, source=excluded.source",
                 (plan["week_start"], plan["week_end"], plan["partner"],
                  int(plan.get("first_touches", 0)), int(plan.get("repeat_touches", 0)),
                  json.dumps(plan.get("personal_sales", []), ensure_ascii=False),
                  float(plan.get("personal_total", 0)),
                  json.dumps(plan.get("network_sales", []), ensure_ascii=False),
                  float(plan.get("network_total", 0)),
-                 plan.get("updated_at", "")),
+                 plan.get("updated_at", ""), plan.get("source") or "bot"),
             )
 
     def _row_to_plan(self, r) -> dict:
@@ -172,12 +176,13 @@ class Store:
             "network_sales": json.loads(r[7] or "[]"),
             "network_total": r[8],
             "updated_at": r[9] or "",
+            "source": r[10] or "bot",
         }
 
     def get_weekly_plan(self, week_start: str, partner: str) -> dict | None:
         row = self.db.execute(
             "SELECT week_start, week_end, partner, first_touches, repeat_touches, "
-            "personal_sales_json, personal_total, network_sales_json, network_total, updated_at "
+            "personal_sales_json, personal_total, network_sales_json, network_total, updated_at, source "
             "FROM weekly_plans WHERE week_start=? AND partner=?",
             (week_start, partner),
         ).fetchone()
@@ -185,7 +190,7 @@ class Store:
 
     def get_weekly_plans(self, week_start: str | None = None) -> list[dict]:
         q = ("SELECT week_start, week_end, partner, first_touches, repeat_touches, "
-             "personal_sales_json, personal_total, network_sales_json, network_total, updated_at "
+             "personal_sales_json, personal_total, network_sales_json, network_total, updated_at, source "
              "FROM weekly_plans")
         if week_start:
             rows = self.db.execute(q + " WHERE week_start=? ORDER BY partner", (week_start,)).fetchall()

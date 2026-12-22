@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -30,6 +30,7 @@ from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
                            render_partner_weekly, sat_fri_week, week_label)
 from .report import load_network, morning_text, sync, weekly_text
 from .store import Store
+from .chat_plans import describe_plan, find_partner, looks_like_plan, parse_chat_plan, save_chat_plan
 from .weekly_plan import DEFAULT_PRODUCTS, build_plan_handler, sync_plans_sheet
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -67,6 +68,7 @@ HELP = (
     "/week  Итоги недели (Сб-Пт) сейчас (сами приходят по пятницам в 19:00)\n"
     "/plan_all  Планы всех партнёров и сверка с фактом на сегодня; /plan_all прошл за прошлую неделю, "
     "/plan_all след планы на следующую\n"
+    "План из чата: перешли мне сообщение партнёра с планом, запишу его как план на неделю\n"
     "/status  Проверка настроек\n"
     "/bindchat  Отправить в чате (или теме), куда слать напоминания\n"
     "/pause  Пауза рассылок (до завтра 12:00, /pause 10.11.2027 до даты, /pause стоп без срока; /resume включить)\n"
@@ -313,7 +315,97 @@ async def _notify_managers(ctx, text: str) -> None:
             log.exception("Не удалось уведомить руководителя %s", chat_id)
 
 
+# ---------- планы из чатов ----------
+
+async def _take_chat_plan(ctx, text: str, username: str, full_name: str, sent) -> tuple[str, dict | None]:
+    """Разбирает сообщение с планом и сохраняет его как план из чата. Итог: saved, kept (у партнёра уже
+    есть план через /plan), nobody (автора нет в справочнике партнёров) или empty (цифр плана не нашлось)."""
+    cfg = _cfg(ctx)
+    net = ctx.application.bot_data.get("net") or await _network(ctx, with_gids=False)
+    partner = find_partner(net.directory, username, full_name)
+    if partner is None:
+        return "nobody", None
+    day = sent.astimezone(cfg.tz).date() if sent else _today(cfg)
+    _, _, _, products = await _load_money_snapshot(ctx, _today(cfg))
+    plan = parse_chat_plan(text, day, products or DEFAULT_PRODUCTS)
+    if plan is None:
+        return "empty", None
+    plan["partner"] = partner.name
+    plan["updated_at"] = datetime.now(cfg.tz).strftime("%d.%m.%Y %H:%M")
+    store = _store(ctx)
+    if not save_chat_plan(store, plan):
+        return "kept", plan
+    try:
+        await asyncio.to_thread(_save_plans_sheet, ctx, store.get_weekly_plans())
+    except Exception:
+        log.exception("Не удалось записать лист «Планы на неделю»")
+    return "saved", plan
+
+
+def _plan_week_label(plan: dict) -> str:
+    return week_label(date.fromisoformat(plan["week_start"]), date.fromisoformat(plan["week_end"]))
+
+
+async def on_group_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Партнёр написал план в общем чате: записываем и показываем ему в личке, что поняли."""
+    msg, u = update.effective_message, update.effective_user
+    if msg is None or u is None or u.is_bot or not looks_like_plan(msg.text or ""):
+        return
+    result, plan = await _take_chat_plan(ctx, msg.text, u.username or "", u.full_name or "", msg.date)
+    if result != "saved":
+        log.info("План из чата не записан (%s): @%s", result, u.username)
+        return
+    try:
+        await ctx.bot.send_message(
+            u.id, f"Увидел твой план в чате и записал его на неделю {_plan_week_label(plan)}:\n"
+                  f"{describe_plan(plan)}\n\nЕсли что-то понял не так, набери /plan: новый план заменит этот.",
+            parse_mode=ParseMode.HTML)
+    except Exception:                            # автор не нажимал Start: план записан, написать некуда
+        log.info("План из чата записан, но в личку автору не написать: @%s", u.username)
+
+
+async def _maybe_plan_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """План текстом в личке: свой или чужой, который руководитель переслал из чата."""
+    msg, u = update.effective_message, update.effective_user
+    text = msg.text or ""
+    if not looks_like_plan(text):
+        return False
+    username, full_name, sent, foreign = u.username or "", u.full_name or "", msg.date, False
+    origin = getattr(msg, "forward_origin", None)
+    named = re.search(r"(?mi)^\s*партн[её]р:\s*(.+?)\s*$", text)      # строка шаблона бота «Партнёр: Фамилия Имя»
+    if _is_manager(ctx, update) and (origin is not None or named):
+        sender = getattr(origin, "sender_user", None)
+        foreign, sent = True, getattr(origin, "date", None) or msg.date
+        if named:
+            username, full_name = "", named.group(1)
+        elif sender is not None and not sender.is_bot:
+            username, full_name = sender.username or "", sender.full_name or ""
+        else:                                    # автор скрыл профиль при пересылке: есть только имя
+            username, full_name = "", getattr(origin, "sender_user_name", "") or ""
+    result, plan = await _take_chat_plan(ctx, text, username, full_name, sent)
+    if result == "nobody" and not foreign:
+        return False                             # пишет не партнёр: это не план для сверки
+    whose = f"{e(plan['partner'])}, неделя" if foreign and plan else "твой план на неделю"
+    if result == "saved":
+        tail = ("В /plan_all он пойдёт с пометкой «план из чата»." if foreign
+                else "Если что-то понял не так, набери /plan: новый план заменит этот.")
+        reply = f"Записал: {whose} {_plan_week_label(plan)}.\n{describe_plan(plan)}\n\n{tail}"
+    elif result == "kept":
+        reply = (f"На неделю {_plan_week_label(plan)} план уже сдан через /plan"
+                 + (f" ({e(plan['partner'])})" if foreign else "") + ". Его не трогаю.")
+    elif result == "nobody":
+        reply = ("Не нашёл автора в справочнике партнёров" + (f": {e(full_name)}" if full_name else "")
+                 + ". Проверь ник и имя на листе «Партнёры».")
+    else:
+        reply = ("Не нашёл в тексте цифр плана: первые касания, повторные или продажи. "
+                 "Надёжнее всего сдать план командой /plan.")
+    await msg.reply_text(reply, parse_mode=ParseMode.HTML)
+    return True
+
+
 async def on_private_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if await _maybe_plan_text(update, ctx):
+        return
     if _is_manager(ctx, update) and await _maybe_sale(update, ctx):
         return
     if not ctx.user_data.get("join"):
@@ -1353,6 +1445,8 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(on_myweek_button, pattern=r"^myweek:(cur|prev)(?::(new|edit))?$"))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
                                    on_private_text))
+    # планы текстом из общих чатов; бот видит их, только если у него выключен режим приватности
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND, on_group_text))
 
     jq = app.job_queue
     jq.run_daily(job_morning, time=cfg.report_time.replace(tzinfo=cfg.tz), name="morning")

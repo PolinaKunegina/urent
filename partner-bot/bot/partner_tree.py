@@ -660,6 +660,9 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
 
     def who(s: PartnerStats, short: bool = False) -> str:
         return _link(_e(_short_name(s.label) if short else s.label), tab_urls.get(s.name, ""))
+
+    def origin(pl: dict) -> str:                 # план разобран из сообщения в чате, а не сдан через /plan
+        return " · план из чата" if pl.get("source") == "chat" else ""
     future = start > today
     current = start <= today <= end
     fact_end = min(end, today)
@@ -725,7 +728,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
 
     if future:
         for s, fact, plan, done, pl in sorted(rows, key=lambda r: (-r[2]["sum"], r[0].name)):
-            out += ["", f"<b>{who(s)}</b>",
+            out += ["", f"<b>{who(s)}</b>{origin(pl)}",
                     f"привл. <b>{plan['first']}</b> · прогрев <b>{plan['rep']}</b> · продажи <b>{plan['cnt']}</b>"
                     + (f" на {fmt_rub(plan['sum'])}" if plan["sum"] else "")]
             if plan["cnt"]:
@@ -745,7 +748,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
             out += ["", f"{light} <b>{title} · {len(items)}</b>"]
             for s, fact, plan, done, pl in items:
                 pc = f" · {round(done * 100)}%" if done is not None else ""
-                out += [f"<b>{who(s)}</b>{pc}", f"     {fact_line(fact, plan)}"]
+                out += [f"<b>{who(s)}</b>{pc}{origin(pl)}", f"     {fact_line(fact, plan)}"]
 
     if no_plan:
         title = "Не сдали план" if future else "Без плана"

@@ -131,7 +131,7 @@ def plans_sheet_rows(plans: list[dict]) -> list[list]:
             round(float(p.get("personal_total") or 0)),
             format_sales_cell(p.get("network_sales") or []),
             round(float(p.get("network_total") or 0)),
-            p.get("updated_at", ""),
+            p.get("updated_at", "") + (" · из чата" if p.get("source") == "chat" else ""),
         ])
     return rows
 
