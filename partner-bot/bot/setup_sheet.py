@@ -227,6 +227,80 @@ def write_summary(session, spreadsheet_id: str, rows: list[list], updated: str,
     sh.batch([link_cell(tabs[SUMMARY], 0, 2 + i, [x]) for i, x in enumerate(nav)])
 
 
+def week_sheet_format_requests(sid: int, columns: list[tuple[str, list[str]]], main: int) -> list[dict]:
+    """Оформление листа «Итоги недели, новый» при создании: строка 1 заголовок, 2 группы, 3 колонки,
+    4 вся сеть. Колонки правее main (активность, часы, цели месяца) серые. ▲ зелёная, ▼ красная."""
+    width = sum(len(cols) for _, cols in columns)
+    grey, head_bg = {"red": 0.45, "green": 0.45, "blue": 0.45}, {"red": 0.93, "green": 0.95, "blue": 0.97}
+    body = {"sheetId": sid, "startRowIndex": 3, "endRowIndex": 400, "startColumnIndex": 0, "endColumnIndex": width}
+
+    def text_rule(kind: str, value: str, fmt: dict) -> dict:
+        return {"addConditionalFormatRule": {"index": 0, "rule": {"ranges": [body], "booleanRule": {
+            "condition": {"type": kind, "values": [{"userEnteredValue": value}]}, "format": fmt}}}}
+
+    reqs = [
+        {"updateSheetProperties": {"properties": {"sheetId": sid, "gridProperties": {
+            "frozenRowCount": 3, "frozenColumnCount": 1}},
+            "fields": "gridProperties.frozenRowCount,gridProperties.frozenColumnCount"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True, "fontSize": 11}}},
+                        "fields": "userEnteredFormat.textFormat"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 3,
+                                  "startColumnIndex": 0, "endColumnIndex": width},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "wrapStrategy": "WRAP",
+                                                       "horizontalAlignment": "CENTER", "verticalAlignment": "BOTTOM",
+                                                       "backgroundColor": head_bg}},
+                        "fields": "userEnteredFormat(textFormat,wrapStrategy,horizontalAlignment,"
+                                  "verticalAlignment,backgroundColor)"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 3, "endRowIndex": 4,
+                                  "startColumnIndex": 0, "endColumnIndex": width},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
+                        "fields": "userEnteredFormat.textFormat.bold"}},
+        {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 1, "endRowIndex": 400,
+                                  "startColumnIndex": main, "endColumnIndex": width},
+                        "cell": {"userEnteredFormat": {"textFormat": {"foregroundColor": grey}}},
+                        "fields": "userEnteredFormat.textFormat.foregroundColor"}},
+        {"repeatCell": {"range": {**body, "startColumnIndex": 1},
+                        "cell": {"userEnteredFormat": {"horizontalAlignment": "RIGHT"}},
+                        "fields": "userEnteredFormat.horizontalAlignment"}},
+        text_rule("TEXT_EQ", "нет", {"textFormat": {"italic": True, "foregroundColor": grey}}),
+        text_rule("TEXT_STARTS_WITH", "▼", {"textFormat": {"foregroundColor": {"red": 0.8, "green": 0.1, "blue": 0.1}}}),
+        text_rule("TEXT_STARTS_WITH", "▲", {"textFormat": {"foregroundColor": {"red": 0.1, "green": 0.55, "blue": 0.2}}}),
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS", "startIndex": 0, "endIndex": 1},
+                                       "properties": {"pixelSize": 250}, "fields": "pixelSize"}},
+        {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS", "startIndex": 1,
+                                                 "endIndex": width},
+                                       "properties": {"pixelSize": 88}, "fields": "pixelSize"}},
+    ]
+    col = 0
+    for title, cols in columns:                      # подпись группы тянется над своими колонками
+        if title and len(cols) > 1:
+            reqs.append({"mergeCells": {"mergeType": "MERGE_ALL", "range": {
+                "sheetId": sid, "startRowIndex": 1, "endRowIndex": 2,
+                "startColumnIndex": col, "endColumnIndex": col + len(cols)}}})
+        col += len(cols)
+    return reqs
+
+
+def write_week_sheet(session, spreadsheet_id: str, tab: str, title: list[str], columns: list[tuple[str, list[str]]],
+                     rows: list[list], main: int, after: str = "") -> None:
+    """Пишет лист плана и факта недели. Создаёт его, если нет (рядом с листом after); чужие листы не трогает.
+    title: ячейки первой строки, [неделя, пояснение]."""
+    sh = Sheet(session, spreadsheet_id)
+    tabs = sh.tabs()
+    head = [c for _, cols in columns for c in cols]
+    if tab not in tabs:
+        names = list(tabs)
+        sid = sh.add_tab(tab, index=names.index(after) + 1 if after in names else 1, rows=400, cols=len(head))
+        try:
+            sh.batch(week_sheet_format_requests(sid, columns, main))
+        except Exception:                           # без оформления лист всё равно полезен: цифры важнее
+            log.exception("Не удалось оформить лист «%s»", tab)
+    groups = [title_ if i == 0 else "" for title_, cols in columns for i in range(len(cols))]
+    sh.clear(f"'{tab}'!A1:{col_letter(len(head) - 1)}400")
+    sh.put(f"'{tab}'!A1", [title, groups, head, *rows], raw=True)
+
+
 def add_nav_links(sh: Sheet, partner_tabs: list) -> int:
     """Переставляет переходы на существующих вкладках (partner_tabs — PartnerTab с plan_col)."""
     tabs = sh.tabs()

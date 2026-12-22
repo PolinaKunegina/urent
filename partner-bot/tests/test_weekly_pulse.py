@@ -425,3 +425,139 @@ def test_split_rich_keeps_links_under_telegram_limits():
     assert "\n".join(chunks) == "\n".join(lines)
     long_plain = "\n".join("слово " * 50 for _ in range(30))          # 9000 знаков без разметки
     assert all(len(c) <= 3800 for c in split_rich(long_plain))
+
+
+def test_week_sheet_rows_plan_fact_and_arrows():
+    """Лист «Итоги недели, новый»: люди на этапах, план и факт, стрелка к тем же дням прошлой недели."""
+    from bot.partner_tree import NO_PLAN, WEEK_HEAD, WEEK_MAIN, stage_counts, trend, week_sheet_rows
+    from bot.workbook import SERVICE_TABS, WEEK_TAB
+
+    assert WEEK_TAB in SERVICE_TABS and len(WEEK_HEAD) == 37 and WEEK_HEAD[WEEK_MAIN] == "Активность, %"
+    assert (trend(3, 1), trend(1, 3), trend(2, 2), trend(0, 0)) == ("▲ 2", "▼ 2", "=", "")
+    assert trend(0, 15000, rub=True) == "▼ 15 000"
+
+    start, today = date(2026, 12, 19), date(2026, 12, 22)        # вторник, 4-й день недели Сб-Пт
+    tab_anna = PartnerTab(
+        name="Петрова Анна",
+        clients=[
+            Lead(row=5, number="1", name="Котова Вера", stage="Прогрев", next_date=date(2026, 12, 24),
+                 touches=[Touch(1, date(2026, 12, 13), ""), Touch(2, date(2026, 12, 20), "")]),
+            Lead(row=6, number="2", name="Лисина Ада", stage="привлечение",
+                 touches=[Touch(1, date(2026, 12, 21), "")]),
+            Lead(row=7, number="3", name="Зуев Марк", touches=[Touch(1, date(2026, 12, 14), "")]),
+            # касание в четверг в факт на вторник не идёт
+            Lead(row=8, number="4", name="Гусев Семён", stage="Закрытие", next_date=date(2026, 12, 24),
+                 touches=[Touch(1, date(2026, 12, 1), ""), Touch(2, date(2026, 12, 24), "")]),
+        ],
+        days={date(2026, 12, 20): DayPlan(date(2026, 12, 20), {}, {"warmup": 0.5}),
+              date(2026, 12, 16): DayPlan(date(2026, 12, 16), {}, {"warmup": 1.0})},
+    )
+    tab_orlov = PartnerTab(name="Орлов Пётр", clients=[])
+    stats = [compute_partner(tab_orlov, today), compute_partner(tab_anna, today)]
+    assert stage_counts(stats[1].active) == {"attract": 1, "warmup": 1, "close": 1, "none": 1}
+    money = [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+             [date(2026, 12, 21), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+             [date(2026, 12, 21), "Петрова Анна", "Оргвзнос", 1500, "оргвзнос"],
+             [date(2026, 12, 14), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+             [date(2026, 12, 15), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+             [date(2026, 12, 17), "Петрова Анна", "Книга ЛУ", 5000, "вход"],     # позже вторника: не сравниваем
+             [date(2026, 12, 20), "Орлов Пётр", "Пакет ментора", 95000, "пакет"]]
+    plan = {"partner": "Петрова Анна", "first_touches": 10, "repeat_touches": 5,
+            "personal_sales": [{"product": "Книга ЛУ", "count": 7, "price": 5000, "total": 35000}],
+            "personal_total": 35000, "network_sales": [], "network_total": 0}
+    rows = week_sheet_rows(stats, {"Петрова Анна": tab_anna, "Орлов Пётр": tab_orlov}, start, today,
+                           {"Петрова Анна": plan}, money, PartnerTree({"Орлов Пётр": "Петрова Анна"}))
+    assert all(len(r) == len(WEEK_HEAD) for r in rows)
+    net, anna, orlov = rows                              # сначала сеть, потом сдавшие план
+    assert anna[:9] == ["Петрова Анна", 4, 2, 50, "1 из 4", 1, 1, 1, 1]
+    assert anna[9:12] == [10, 1, "▼ 1"]                  # привлечение: план, факт, было 2 за Сб-Вт прошлой недели
+    assert anna[12:15] == [5, 1, "▲ 1"]                  # прогрев
+    assert anna[15:18] == [7, 1, "▼ 1"]                  # закрытие, шт: оргвзнос не в штуках
+    assert anna[18:21] == [35000, 5000, "▼ 5 000"]
+    assert anna[21:26] == [0, 1, 0, 95000, "▲ 95 000"]   # сетка: продажа Орлова
+    assert orlov[9] == NO_PLAN and orlov[15] == NO_PLAN and orlov[21:26] == [""] * 5
+    assert orlov[16:18] == [1, "▲ 1"]
+    assert net[0] == "Вся сеть, партнёров: 2" and net[1:4] == [4, 2, 50]
+    assert net[9:12] == [10, 1, "▼ 1"] and net[15:18] == [7, 2, "="] and net[18:21] == [35000, 100000, "▲ 90 000"]
+    assert not any("—" in str(x) for r in rows for x in r)
+
+
+def test_week_sheet_format_and_write(monkeypatch):
+    from bot import setup_sheet
+    from bot.partner_tree import WEEK_COLUMNS, WEEK_HEAD, WEEK_MAIN
+
+    reqs = setup_sheet.week_sheet_format_requests(77, WEEK_COLUMNS, WEEK_MAIN)
+    merges = [r["mergeCells"]["range"] for r in reqs if "mergeCells" in r]
+    assert (merges[0]["startColumnIndex"], merges[0]["endColumnIndex"]) == (1, 5)     # «Работа с базой»
+    assert all(m["startRowIndex"] == 1 for m in merges) and merges[-1]["endColumnIndex"] == len(WEEK_HEAD)
+    rules = [r["addConditionalFormatRule"]["rule"]["booleanRule"]["condition"] for r in reqs
+             if "addConditionalFormatRule" in r]
+    assert {c["values"][0]["userEnteredValue"] for c in rules} == {"▲", "▼", "нет"}
+
+    calls = []
+
+    class FakeSheet:
+        def __init__(self, *a):
+            pass
+
+        def tabs(self):
+            return {"Оглавление": 1, "Итоги недели": 2, "Сводка": 3}
+
+        def add_tab(self, title, index=None, rows=300, cols=26):
+            calls.append(("add", title, index, cols))
+            return 77
+
+        def batch(self, reqs):
+            calls.append(("batch", len(reqs)))
+
+        def clear(self, rng):
+            calls.append(("clear", rng))
+
+        def put(self, rng, values, raw=False):
+            calls.append(("put", rng, values, raw))
+
+    monkeypatch.setattr(setup_sheet, "Sheet", FakeSheet)
+    setup_sheet.write_week_sheet(None, "sid", "Итоги недели, новый", ["неделя", "пояснение"], WEEK_COLUMNS,
+                                 [["Вся сеть"] + [""] * 36], WEEK_MAIN, after="Итоги недели")
+    assert calls[0] == ("add", "Итоги недели, новый", 2, 37)          # встаёт сразу за старым листом
+    assert calls[2] == ("clear", "'Итоги недели, новый'!A1:AK400")    # чистит только свой лист
+    put = calls[3]
+    assert put[1] == "'Итоги недели, новый'!A1" and put[3] is True
+    assert put[2][0] == ["неделя", "пояснение"] and put[2][2] == WEEK_HEAD
+    assert put[2][1][1] == "Работа с базой" and put[2][1][2] == "" and put[2][1][9] == "Привлечение: первые касания"
+
+
+def test_managers_weekly_arrows_and_transfers():
+    from bot.money import WHY_NO_PAYMENT, WHY_POINTS
+
+    start, end = date(2026, 12, 12), date(2026, 12, 18)
+    tab = PartnerTab(name="Петрова Анна", clients=[
+        Lead(row=5, number="1", name="Котова Вера", touches=[Touch(1, date(2026, 12, 14), "")]),
+        Lead(row=6, number="2", name="Лисина Ада", touches=[Touch(1, date(2026, 12, 15), "")]),
+        Lead(row=7, number="3", name="Зуев Марк",
+             touches=[Touch(1, date(2026, 12, 6), ""), Touch(2, date(2026, 12, 8), ""), Touch(3, date(2026, 12, 9), "")]),
+    ])
+    money = [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+             [date(2026, 12, 14), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+             [date(2026, 12, 7), "Петрова Анна", "Пакет ментора", 95000, "пакет"]]
+    st = compute_partner(tab, end)
+    turn = {"Петрова Анна": compute_turnover("Петрова Анна", start, end, money)}
+    moved = [[date(2026, 12, 16), "Петрова Анна", "Лесная Олеся", "Книга ЛУ", 5000.0, WHY_NO_PAYMENT],
+             [date(2026, 12, 17), "Петрова Анна", "Олег", "Подписка", 8500.0, WHY_POINTS],
+             [date(2026, 12, 17), "Чужой Партнёр", "Икс", "Книга ЛУ", 5000.0, WHY_NO_PAYMENT],
+             [date(2026, 12, 2), "Петрова Анна", "Игрек", "Книга ЛУ", 5000.0, WHY_NO_PAYMENT]]
+    text = render_managers_weekly([st], {"Петрова Анна": tab}, start, end, turn, money_items=money,
+                                  today=end, transfers=moved)
+    assert "Первых касаний: <b>2</b> ▲ было 1 | Повторных касаний: <b>0</b> ▼ было 2" in text
+    assert "Продаж по сети: <b>1 шт</b> = на <b>5 000 ₽</b> ▼ было 95 000 ₽" in text
+    assert ("Переводы и перезачёты: <b>2</b> на 13 500 ₽, в продажи и сумму не входят "
+            "(без оплаты в кассе 1, баллами 1)") in text
+    assert "<b>Петрова Анна</b>: 1-е: 2 ▲ | повт: 0 ▼ | продаж: 1 (5 000 ₽) ▼" in text
+    assert "—" not in text
+    # в середине недели сравниваем с теми же днями прошлой: Сб-Пн 12-14.12 против Сб-Пн 05-07.12
+    mid = render_managers_weekly([st], {"Петрова Анна": tab}, start, end, turn, money_items=money,
+                                 today=date(2026, 12, 14))
+    assert "Первых касаний: <b>1</b> = | Повторных касаний: <b>0</b>\n" in mid
+    # без денег стрелок у продаж нет, остальное работает
+    bare = render_managers_weekly([st], {"Петрова Анна": tab}, start, end, turn)
+    assert "Продаж по сети: <b>1 шт</b> на <b>5 000 ₽</b>" in bare and "Переводы" not in bare

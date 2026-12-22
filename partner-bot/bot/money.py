@@ -22,10 +22,19 @@ from .modes import REPORTING
 MONEY_TABS = ["Дашборд", "Сделки", "Касса", "Лиды", "Посещения", "Посещаемость", "По месяцам",
               "Партнёры", "Сеть", "Продукты", "_расчёт"]
 DEALS_HEAD = ["Дата", "Партнёр", "Режим", "Клиент", "Продукт", "Ступень", "Цена по справочнику, ₽",
-              "Пришло, ₽", "Откуда сумма", "Сверка", "Дальше купил", "№ покупки", "Вкладка партнёра"]
+              "Пришло, ₽", "Откуда сумма", "Сверка", "Дальше купил", "№ покупки", "Вкладка партнёра", "Тип"]
 CASH_HEAD = ["Дата оплаты", "Плательщик", "Почта", "Товар", "Сумма, ₽", "Деньгами, ₽", "Баллами, ₽",
-             "Статус", "№ покупки", "Партнёр", "Источник", "Сверка", "Продукт"]
+             "Статус", "№ покупки", "Партнёр", "Источник", "Сверка", "Продукт", "Тип"]
 MATCHED = "✓ есть у партнёра"     # оплата нашлась в воронке: в итогах считается один раз, через сделку
+# Перевод или перезачёт: человеку открыли продукт или зачли баллы, новых денег не пришло.
+# Такая строка не идёт ни в число продаж, ни в сумму, но видна на отдельном листе.
+TRANSFER, SALE = "перевод/перезачёт", "продажа"
+WHY_NO_PAYMENT = "в воронке продажа, оплаты в кассе нет"
+WHY_POINTS, WHY_POINTS_PART = "оплата баллами", "часть оплаты баллами"
+WHY_FREE, WHY_REFUND = "0 ₽: бесплатный продукт", "возврат"
+TRANSFERS_TAB = "Переводы и перезачёты"
+TRANSFERS_HEAD = ["Дата", "Партнёр", "Кто", "Продукт", "Сумма, ₽", "Почему не продажа", "№ покупки", "Откуда строка"]
+TRANSFERS_TOP = 4                 # строка заголовка на листе: выше пояснение и итог за период дашборда
 LEADS_HEAD = ["Дата первого касания", "Партнёр", "Режим", "Клиент", "Откуда пришёл", "С мероприятия",
               "Статус сейчас"]
 VISITS_HEAD = ["Дата", "Встреча", "Тип", "Партнёр", "Был", "Формат", "Откуда отметка"]
@@ -61,6 +70,9 @@ class Deal:
     stage: str = ""
     contact: str = ""          # «Контакт» из воронки: почта в нём точнее всего связывает клиента с оплатой
     email: str = ""            # почта плательщика, если оплата нашлась
+    kind: str = ""             # TRANSFER, то есть перевод/перезачёт: не продажа и не деньги
+    why: str = ""              # почему перевод
+    paired: bool = False       # оплата в кассе нашлась
 
 
 @dataclass
@@ -78,6 +90,13 @@ class Cash:
     source: str = ""
     check: str = ""
     product: str = ""          # товар без подробностей: «Оргвзнос», «Пакет ментора» — для свода по продуктам
+    kind: str = ""             # TRANSFER, то есть перевод/перезачёт: не продажа и не деньги
+    why: str = ""              # почему перевод
+
+    @property
+    def money(self) -> float:
+        """Сколько пришло деньгами: сумма без части, оплаченной баллами."""
+        return max((self.amount or 0) - (self.points or 0), 0)
 
 
 @dataclass
@@ -233,6 +252,8 @@ def funnel_deals(tabs: list, modes: dict, products: Products, today: date,
 
 def _guess_stage(product: str) -> str:
     p = (product or "").lower()
+    if re.search(r"книг|трек", p) and "пакет" not in p:
+        return "вход"                      # «…с личным ментором. Индивидуальный трек «Книга…»»: это вход, пакетом его не считаем
     if re.search(r"пакет|95|240|280|650|ментор", p):
         return "пакет"
     if "оргвзнос" in p:
@@ -330,21 +351,33 @@ def reconcile(deals: list[Deal], cash: list[Cash]) -> None:
                 continue                                     # кандидатов несколько — не гадаем
             used.add(i)
             pairs[n] = (i, "✓" if level < 3 else f"✓ по имени и дате, в оплате: {cash[i].payer}")
+    mark_cash_kinds(cash)
     for n, d in enumerate(deals):
         if n in pairs:
             c = cash[pairs[n][0]]
-            d.paid, d.paid_from, d.purchase_no, d.check = c.amount, "касса", c.number, pairs[n][1]
-            d.day, d.email = c.day, c.email
+            d.paid, d.paid_from, d.purchase_no, d.check = c.money, "касса", c.number, pairs[n][1]
+            d.day, d.email, d.paired = c.day, c.email, True
+            d.kind, d.why = c.kind, c.why                    # оплата целиком баллами или на 0 ₽: продажей не считаем
             if "уточнить" in d.product:                      # партнёр не выбрал продукт — берём из оплаты
                 d.product = c.product or c.item
             c.check = MATCHED
-        else:
-            d.paid = d.price
-            d.paid_from = d.paid_from or "по справочнику"
+        else:                                                # партнёр отметил покупку, денег в кассе нет
+            d.paid = None
+            d.paid_from = d.paid_from or "оплаты в кассе нет"
+            d.kind, d.why = TRANSFER, WHY_NO_PAYMENT
             d.check = "⚠ у партнёра продажа, оплаты в кассе нет" if d.stage in ("пакет", "вход") else ""
     for i, c in enumerate(cash):
-        if i not in used and not c.check and not c.item.startswith("Оргвзнос"):
+        if i not in used and not c.check and not c.item.startswith("Оргвзнос") and c.kind != TRANSFER:
             c.check = "⚠ деньги пришли, у партнёра пусто"
+
+
+def mark_cash_kinds(cash: list[Cash]) -> None:
+    """Оплата на 0 ₽ (бесплатный продукт, возврат) и оплата целиком баллами: это перевод/перезачёт."""
+    for c in cash:
+        if not (c.amount or 0):
+            c.kind, c.why = TRANSFER, WHY_REFUND if c.status == "возвращена" else WHY_FREE
+        elif (c.points or 0) > 0 and c.money <= 0:
+            c.kind, c.why = TRANSFER, WHY_POINTS
 
 
 def funnel_leads(tabs: list, modes: dict, events: list | None, today: date) -> list[list]:
@@ -374,7 +407,7 @@ def deals_values(deals: list[Deal], modes: dict, links: dict) -> list[list]:
     for d in sorted(deals, key=lambda d: d.day, reverse=True):
         rows.append([d.day, d.partner, modes.get(d.partner, ""), d.client, d.product, d.stage,
                      d.price if d.price is not None else "", d.paid if d.paid is not None else "",
-                     d.paid_from, d.check, d.later, d.purchase_no, links.get(d.partner, "")])
+                     d.paid_from, d.check, d.later, d.purchase_no, links.get(d.partner, ""), d.kind or SALE])
     return rows
 
 
@@ -382,7 +415,7 @@ def cash_values(cash: list[Cash]) -> list[list]:
     rows = [CASH_HEAD]
     for c in sorted(cash, key=lambda c: c.day, reverse=True):
         rows.append([c.day, c.payer, c.email, c.item, c.amount, c.cash, c.points, c.status, c.number,
-                     c.partner, c.source, c.check, c.product or c.item])
+                     c.partner, c.source, c.check, c.product or c.item, c.kind or SALE])
     return rows
 
 
@@ -434,17 +467,20 @@ def reporting(partners: list) -> list:
 
 def money_rows(deals: list[Deal], cash: list[Cash], products=None) -> list[list]:
     """Все деньги одним списком для дашборда: сделки + касса, которой нет в сделках. Оплата, найденная
-    и там и там, идёт один раз — через сделку. Колонки: дата, партнёр, продукт, сумма, ступень,
-    «дальше купил» (для входа: пакет того же покупателя позже), покупатель (почта или имя)."""
+    и там и там, идёт один раз, через сделку. В сумме только деньги: часть, оплаченная баллами, сюда
+    не входит. Переводы и перезачёты (TRANSFER) сюда не попадают, они в transfer_rows().
+    Колонки: дата, партнёр, продукт, сумма, ступень, «дальше купил» (для входа: пакет того же
+    покупателя позже), покупатель (почта или имя)."""
     def stage(name):
         p = products.by_name(name) if products is not None else None
         return (p.stage if p and p.stage else _guess_stage(name))
+    sold = [d for d in deals if d.kind != TRANSFER]          # переводы и перезачёты идут на свой лист
     items = [[d.day, d.partner, d.product, d.paid or 0, d.stage or stage(d.product), "", d.client.strip().lower()]
-             for d in deals]
-    items += [[c.day, c.partner, c.product or c.item, c.amount or 0, stage(c.product or c.item), "",
-               (c.email or c.payer).strip().lower()] for c in cash if c.check != MATCHED]
+             for d in sold]
+    items += [[c.day, c.partner, c.product or c.item, c.money, stage(c.product or c.item), "",
+               (c.email or c.payer).strip().lower()] for c in cash if c.check != MATCHED and c.kind != TRANSFER]
     by_buyer: dict[str, list] = {}
-    emails = [d.email.strip().lower() for d in deals] + [""] * (len(items) - len(deals))
+    emails = [d.email.strip().lower() for d in sold] + [""] * (len(items) - len(sold))
     for r, email in zip(items, emails):
         for key in {r[6], email} - {""}:                     # найденная оплата связывает имя из воронки с почтой
             by_buyer.setdefault(key, []).append(r)
@@ -456,6 +492,45 @@ def money_rows(deals: list[Deal], cash: list[Cash], products=None) -> list[list]
                     x = min(nxt, key=lambda x: x[0])
                     r[5] = f"{x[2]} · {x[0]:%d.%m}"
     return [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень", "Дальше купил", "Покупатель"]] + items
+
+
+def transfer_rows(deals: list[Deal], cash: list[Cash]) -> list[list]:
+    """Всё, что не продажа и не деньги, одним списком: продажа из воронки без оплаты, оплата на 0 ₽,
+    оплата баллами целиком и та часть обычной оплаты, которую закрыли баллами.
+    Колонки TRANSFERS_HEAD; строка кассы идёт один раз, даже если её нашли в воронке."""
+    rows = [[d.day, d.partner, d.client, d.product, d.price or 0, d.why, "", "воронка партнёра"]
+            for d in deals if d.kind == TRANSFER and not d.paired]
+    for c in cash:
+        if c.kind == TRANSFER:
+            rows.append([c.day, c.partner, c.payer, c.product or c.item, c.points or 0, c.why, c.number, "касса"])
+        elif (c.points or 0) > 0:
+            rows.append([c.day, c.partner, c.payer, c.product or c.item, c.points, WHY_POINTS_PART, c.number, "касса"])
+    return sorted(rows, key=lambda r: r[0], reverse=True)
+
+
+def transfers_sheet_values(rows: list[list], sep: str) -> list[list]:
+    """Лист «Переводы и перезачёты»: пояснение, итог за период дашборда (формулы), заголовок, строки."""
+    from .workbook import fx
+    a, e = f"$A${TRANSFERS_TOP + 1}:$A", f"$E${TRANSFERS_TOP + 1}:$E"
+    period = f'{a},">="&Дашборд!$K$3,{a},"<="&Дашборд!$L$3'
+    return [["Здесь то, что не считается продажей и не идёт в сумму: партнёр отметил покупку, а оплаты в кассе нет; "
+             "оплата на 0 ₽; оплата баллами. Когда оплата появится в кассе, строка сама уйдёт в продажи."],
+            ["За период дашборда, строк:", fx(f"=COUNTIFS({period})", sep), "на сумму, ₽:",
+             fx(f"=SUMIFS({e},{period})", sep), "из них баллами, ₽:",
+             fx(f'=SUMIFS({e},{period},$F${TRANSFERS_TOP + 1}:$F,"*баллами*")', sep)],
+            [], TRANSFERS_HEAD, *rows]
+
+
+def parse_transfers(values: list[list], today: date) -> list[list]:
+    """Лист «Переводы и перезачёты» обратно в строки [дата, партнёр, кто, продукт, сумма, почему]."""
+    out = []
+    for r in values[TRANSFERS_TOP:]:
+        d = _day(r[0], today) if r else None
+        if not d:
+            continue
+        get = lambda i: str(r[i]).strip() if i < len(r) and r[i] is not None else ""
+        out.append([d, get(1), get(2), get(3), _num(get(4)) or 0.0, get(5)])
+    return out
 
 
 # ---------- запись в таблицу «Деньги» (бот, каждые 30 минут) ----------

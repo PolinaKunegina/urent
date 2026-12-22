@@ -1,8 +1,8 @@
 """Таблица «Деньги»: трекер → посещения и касса, сделки, конверсия, сверка. Имена вымышленные."""
 from datetime import date
 
-from bot.money import (MATCHED, Cash, Deal, attendance_grid, mark_later, meeting_kind, money_rows,
-                       parse_tracker_money, reconcile)
+from bot.money import (MATCHED, TRANSFER, Cash, Deal, attendance_grid, mark_later, meeting_kind, money_rows,
+                       parse_tracker_money, reconcile, transfer_rows)
 from bot.partners import Directory, Partner
 
 TODAY = date(2026, 12, 2)
@@ -43,10 +43,10 @@ def test_conversion_and_reconcile():
             Cash(date(2026, 11, 22), "Новикова Яна", item="Пакет ментора", amount=95000, number="901")]
     reconcile(deals, cash)
     assert (deals[1].paid, deals[1].paid_from, deals[1].check) == (93000, "касса", "✓")   # скидка видна
-    assert deals[2].check.startswith("⚠ у партнёра продажа") and deals[2].paid == 95000
+    assert deals[2].check.startswith("⚠ у партнёра продажа") and deals[2].paid is None   # денег не было
     assert cash[0].check == MATCHED and cash[1].check.startswith("⚠ деньги пришли")
     rows = money_rows(deals, cash)
-    assert sum(r[3] for r in rows[1:]) == 5000 + 93000 + 95000 + 95000    # оплата 900 — один раз
+    assert sum(r[3] for r in rows[1:]) == 93000 + 95000    # оплата 900 один раз, продажи без оплаты не в сумме
 
 
 def test_attendance_grid_marks_and_totals():
@@ -325,7 +325,8 @@ def test_different_people_are_not_glued():
     reconcile(deals, cash)
     assert not any(x.purchase_no for x in deals)
     assert all(x.check.startswith("⚠ у партнёра продажа") for x in deals)
-    assert len(money_rows(deals, cash)) - 1 == 7
+    assert len(money_rows(deals, cash)) - 1 == 3          # в продажах только оплаты из кассы
+    assert len(transfer_rows(deals, cash)) == 4           # четыре отметки без оплаты видны отдельно
 
 
 def test_other_surname_matches_only_when_single_candidate():
@@ -430,3 +431,67 @@ def test_partner_typed_product_goes_through_synonyms():
     assert [(d.product, d.price, d.stage) for d in deals][0] == ("Книга ЛУ", 5000, "вход")
     assert deals[0].day == date(2026, 12, 10)
     assert deals[1].product == "Марафон"
+
+
+def test_track_with_mentor_in_the_name_is_entry_not_package():
+    """Трек продаётся под названием со словом «ментором»: это вход, и покупка с воронкой складывается в одну."""
+    from bot.money import _guess_stage
+    track = "«Игра в себя» с личным ментором. Индивидуальный трек «Книга личной уникальности»"
+    assert _guess_stage(track) == "вход"
+    assert _guess_stage("Пакет ментора") == "пакет" and _guess_stage("Ментор") == "пакет"
+    assert _guess_stage("Книга ЛУ") == "вход"
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(17), "Петрова Анна", "Альбина Лугова"), _book(d(18), "Петрова Анна", "Наталья Полева")]
+    cash = [_paid(d(16), "Альбина", "11", product=track), _paid(d(17), "Наташа", "12", product=track)]
+    reconcile(deals, cash)
+    assert [x.purchase_no for x in deals] == ["11", "12"] and not any(x.kind for x in deals)
+    rows = money_rows(deals, cash)[1:]
+    assert len(rows) == 2 and sum(r[3] for r in rows) == 10000        # не четыре продажи на 20 000
+    assert transfer_rows(deals, cash) == []
+
+
+def test_transfers_are_not_sales_but_stay_visible():
+    """Перевод/перезачёт: продажа без оплаты, оплата на 0 ₽, возврат, оплата баллами. Не в штуках и не в сумме."""
+    from bot.money import (TRANSFERS_HEAD, TRANSFERS_TOP, WHY_FREE, WHY_NO_PAYMENT, WHY_POINTS, WHY_POINTS_PART,
+                           WHY_REFUND, cash_values, deals_values, parse_transfers, transfers_sheet_values)
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(22), "Петрова Анна", "Лесная Олеся", "Маленький продукт (уточнить)", None),   # оплаты нет
+             _book(d(16), "Петрова Анна", "Вера Баня")]                                            # оплата есть
+    cash = [_paid(d(14), "Вера", "1"),
+            Cash(d(10), "Гость", item="Тест-драйв (бесплатно)", amount=0, cash=0, points=0, number="2",
+                 partner="Котов Олег", product="Тест-драйв (бесплатно)"),
+            Cash(d(11), "Инна", item="Баня", amount=0, cash=0, points=0, status="возвращена", number="3",
+                 partner="Котов Олег", product="Баня"),
+            Cash(d(12), "Олег", item="Подписка", amount=8500, cash=0, points=8500, number="4",
+                 partner="Петрова Анна", product="Подписка в бизнес-клуб"),
+            Cash(d(7), "Илья", item="Ментор", amount=50000, cash=10000, points=40000, number="5",
+                 partner="Котов Олег", product="Пакет ментора")]
+    reconcile(deals, cash)
+    assert deals[0].kind == TRANSFER and deals[0].why == WHY_NO_PAYMENT and deals[0].paid is None
+    assert [c.kind for c in cash] == ["", TRANSFER, TRANSFER, TRANSFER, ""]
+    assert cash[1].check == "" and cash[3].check == ""           # перевод не ругаем «у партнёра пусто»
+    sales = money_rows(deals, cash)[1:]
+    assert sorted((r[2], r[3]) for r in sales) == [("Книга ЛУ", 5000), ("Пакет ментора", 10000)]   # только деньги
+    moved = transfer_rows(deals, cash)
+    assert [(r[2], r[4], r[5]) for r in moved] == [
+        ("Лесная Олеся", 0, WHY_NO_PAYMENT), ("Олег", 8500, WHY_POINTS), ("Инна", 0, WHY_REFUND),
+        ("Гость", 0, WHY_FREE), ("Илья", 40000, WHY_POINTS_PART)]
+    assert deals_values(deals, {}, {})[1][-1] == TRANSFER and deals_values(deals, {}, {})[2][-1] == "продажа"
+    assert [r[-1] for r in cash_values(cash)[1:]].count(TRANSFER) == 3
+    sheet = transfers_sheet_values(moved, ";")
+    assert sheet[TRANSFERS_TOP - 1] == TRANSFERS_HEAD and len(sheet) == TRANSFERS_TOP + 5
+    assert sheet[1][1] == '=COUNTIFS($A$5:$A;">="&Дашборд!$K$3;$A$5:$A;"<="&Дашборд!$L$3)'
+    as_text = [[x.strftime("%d.%m.%Y") if isinstance(x, date) else x for x in r] for r in sheet]
+    back = parse_transfers(as_text, d(22))
+    assert len(back) == 5 and back[0][:2] == [d(22), "Петрова Анна"] and back[1][4] == 8500
+
+
+def test_sale_paid_with_points_and_marked_in_funnel_is_one_transfer():
+    d = lambda n: date(2026, 12, n)
+    deals = [_book(d(16), "Петрова Анна", "Вера Баня")]
+    cash = [Cash(d(14), "Вера", item="Создание книги", amount=5000, cash=0, points=5000, number="1",
+                 partner="Петрова Анна", product="Книга ЛУ")]
+    reconcile(deals, cash)
+    assert deals[0].paired and deals[0].kind == TRANSFER and cash[0].check == MATCHED
+    assert money_rows(deals, cash)[1:] == []
+    assert len(transfer_rows(deals, cash)) == 1                  # строка кассы идёт один раз

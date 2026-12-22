@@ -9,9 +9,10 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from .money import MATCHED, Cash, _day, _num
-from .network import HORIZON, PartnerStats, _hours_line, _next_touch
-from .workbook import CLOSED_RE, COL_NEXT_DATE, EXCLUDED_RE, PartnerTab, col_letter
+from .money import MATCHED, WHY_NO_PAYMENT, Cash, _day, _num
+from .network import HORIZON, PartnerStats, _hours_line, _next_touch, h
+from .workbook import (CLOSED_RE, COL_NEXT_DATE, EXCLUDED_RE, PROCESSES, RESULT_CATS, STAGE_MATCH, PartnerTab,
+                       col_letter)
 
 
 def _e(s: str) -> str:
@@ -420,6 +421,22 @@ def render_friday_reminder(name: str, start: date, end: date, tab_url: str = "")
     return "\n".join(out)
 
 
+def _arrow(cur: float, prev: float) -> str:
+    """« ▲», « ▼» или « =» к прошлой неделе; пусто, когда сравнивать нечего (ноль и ноль)."""
+    if not cur and not prev:
+        return ""
+    return " ▲" if cur > prev else " ▼" if cur < prev else " ="
+
+
+def _was(cur: float, prev: float, rub: bool = False) -> str:
+    """Стрелка и прошлое значение для строк итога: « ▲ было 13»."""
+    if not cur and not prev:
+        return ""
+    if cur == prev:
+        return " ="
+    return f"{_arrow(cur, prev)} было {fmt_rub(prev) if rub else int(prev)}"
+
+
 def _aggregate_network_products(money_items: list[list], partners_set: set[str],
                                 start: date, end: date) -> tuple[list[SaleLine], int, float]:
     data = money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items
@@ -527,20 +544,38 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
                            plans_by_partner: dict[str, dict] | None = None,
                            next_plans_by_partner: dict[str, dict] | None = None,
                            sheet_url: str = "",
-                           money_items: list[list] | None = None) -> str:
-    """Компактная недельная сводка руководителям за неделю Сб-Пт."""
+                           money_items: list[list] | None = None,
+                           today: date | None = None,
+                           transfers: list[list] | None = None) -> str:
+    """Компактная недельная сводка руководителям за неделю Сб-Пт.
+
+    Рядом с фактом стрелка к прошлой неделе: в пятницу неделя к неделе, раньше (команда /week)
+    к тем же дням прошлой недели. transfers: строки parse_transfers(), в продажи они не входят."""
     plans_by_partner = plans_by_partner or {}
     next_plans_by_partner = next_plans_by_partner or {}
+    upto = min(end, today) if today else end
+    p_start = start - timedelta(days=7)
+    p_upto = p_start + (upto - start)
+    money = (money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items) or []
 
     tot_first = tot_rep = tot_sales_cnt = 0
     tot_sales_sum = 0.0
+    prev = {"first": 0, "rep": 0, "cnt": 0, "sum": 0.0}
+    was: dict[str, tuple] = {}                  # партнёр -> (первые, повторные, сумма продаж) за прошлую неделю
     active_rows = []
     not_filled_table = []
     not_filled_plan = []
 
     for s in stats:
         tab = tabs_by_name.get(s.name)
-        f_n, r_n = count_touches(tab, start, end) if tab else (0, 0)
+        f_n, r_n = count_touches(tab, start, upto) if tab else (0, 0)       # шаги на будущие дни ещё не факт
+        pf_n, pr_n = count_touches(tab, p_start, p_upto) if tab else (0, 0)
+        _, pc_n, pc_sum = _aggregate_sales(money, {s.name.lower()}, p_start, p_upto)
+        was[s.name] = (pf_n, pr_n, pc_sum)
+        prev["first"] += pf_n
+        prev["rep"] += pr_n
+        prev["cnt"] += pc_n
+        prev["sum"] += pc_sum
         t = turnovers.get(s.name)
         p_cnt = t.personal_count if t else 0
         p_sum = t.personal_total if t else 0.0
@@ -558,9 +593,18 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
     out = [
         f"<b>Итоги недели по сети ({week_label(start, end)})</b>",
         f"Партнёров в контуре: <b>{len(stats)}</b> | Активны за неделю: <b>{len(active_rows)}</b> из {len(stats)}",
-        f"Первых касаний: <b>{tot_first}</b> | Повторных касаний: <b>{tot_rep}</b>",
-        f"Продаж по сети: <b>{tot_sales_cnt} шт</b> на <b>{fmt_rub(tot_sales_sum)}</b>",
+        f"Первых касаний: <b>{tot_first}</b>{_was(tot_first, prev['first'])} | "
+        f"Повторных касаний: <b>{tot_rep}</b>{_was(tot_rep, prev['rep'])}",
+        f"Продаж по сети: <b>{tot_sales_cnt} шт</b>{_was(tot_sales_cnt, prev['cnt']) if money else ''} "
+        f"на <b>{fmt_rub(tot_sales_sum)}</b>{_was(tot_sales_sum, prev['sum'], rub=True) if money else ''}",
     ]
+    moved = [r for r in transfers or [] if start <= r[0] <= upto and r[1] in {s.name for s in stats}]
+    if moved:
+        why = {"без оплаты в кассе": sum(1 for r in moved if r[5] == WHY_NO_PAYMENT),
+               "баллами": sum(1 for r in moved if "баллами" in r[5])}
+        why["на 0 ₽ и возвраты"] = len(moved) - sum(why.values())
+        out.append(f"Переводы и перезачёты: <b>{len(moved)}</b> на {fmt_rub(sum(r[4] for r in moved))}, "
+                   "в продажи и сумму не входят (" + ", ".join(f"{k} {v}" for k, v in why.items() if v) + ")")
 
     if money_items:
         prod_lines, _, _ = _aggregate_network_products(money_items, {s.name.lower() for s in stats}, start, end)
@@ -573,14 +617,16 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
         for s, f_n, r_n, t, pl in sorted(active_rows, key=lambda x: (-(x[3].personal_total if x[3] else 0), -(x[1] + x[2]), x[0].name)):
             f_str = f"{f_n}/{pl['first_touches']}" if pl else str(f_n)
             r_str = f"{r_n}/{pl['repeat_touches']}" if pl else str(r_n)
-            parts = [f"1-е: {f_str}", f"повт: {r_str}"]
+            pf_n, pr_n, pc_sum = was[s.name]
+            parts = [f"1-е: {f_str}{_arrow(f_n, pf_n)}", f"повт: {r_str}{_arrow(r_n, pr_n)}"]
+            sold = _arrow(t.personal_total if t else 0, pc_sum) if money else ""
             if t and t.personal_count:
                 p_txt = f"{t.personal_count} ({fmt_rub(t.personal_total)})"
                 if pl and pl.get("personal_total"):
                     p_txt += f" из {fmt_rub(pl['personal_total'])}"
-                parts.append(f"продаж: {p_txt}")
+                parts.append(f"продаж: {p_txt}{sold}")
             else:
-                parts.append("продаж: 0")
+                parts.append(f"продаж: 0{sold}")
             if t and t.has_network:
                 parts.append(f"сетка: {fmt_rub(t.network_total)}")
             if s.week and sum(s.week.values()) > 0:
@@ -774,3 +820,114 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     if notes:
         out += ["", f"<i>{' '.join(notes)}</i>"]
     return "\n".join(out)
+
+
+# ---------- лист «Итоги недели, новый»: база, люди на этапах, план и факт, стрелки к прошлой неделе ----------
+
+# (группа, колонки): строка групп идёт над строкой заголовков
+WEEK_COLUMNS = [
+    ("", ["Партнёр"]),
+    ("Работа с базой", ["Клиентов в работе", "Без касания 7 дней", "% с касанием", "Дней с фактом"]),
+    ("Людей на этапе сейчас", ["Привлечение", "Прогрев", "Закрытие", "Этап не указан"]),
+    ("Привлечение: первые касания", ["План", "Факт", "К прошлой"]),
+    ("Прогрев: повторные касания", ["План", "Факт", "К прошлой"]),
+    ("Закрытие: личные продажи, шт", ["План", "Факт", "К прошлой"]),
+    ("Личные продажи, ₽", ["План", "Факт", "К прошлой"]),
+    ("Продажи в сетке", ["План, шт", "Факт, шт", "План, ₽", "Факт, ₽", "К прошлой, ₽"]),
+    ("Месяц", ["Новые контакты, факт / цель"]),
+    ("Активность", ["Активность, %"]),
+    ("Часы за 7 дней", ["Привлечение", "Прогрев", "Закрытие"]),
+    ("Часы с 1-го числа", ["Привлечение", "Прогрев", "Закрытие"]),
+    ("Цели месяца, факт / цель", ["Партнёры 95", "Партнёры 280", "Маленький продукт"]),
+]
+WEEK_MAIN_GROUPS = 9                     # группы после этой уведены вправо: активность, часы, цели месяца
+WEEK_HEAD = [c for _, cols in WEEK_COLUMNS for c in cols]
+WEEK_MAIN = sum(len(cols) for _, cols in WEEK_COLUMNS[:WEEK_MAIN_GROUPS])
+NO_PLAN = "нет"
+
+
+def trend(cur: float, prev: float, rub: bool = False) -> str:
+    """Ячейка «К прошлой»: «▲ 3», «▼ 5 000», «=»; пусто, когда и сейчас, и тогда ноль."""
+    if not cur and not prev:
+        return ""
+    if cur == prev:
+        return "="
+    diff = abs(cur - prev)
+    return ("▲ " if cur > prev else "▼ ") + (_num_rub(diff) if rub else str(int(diff)))
+
+
+def stage_counts(leads: list) -> dict[str, int]:
+    """Клиенты в работе по колонке «Этап» на вкладке; без этапа идут в «none»."""
+    out = {p: 0 for p in PROCESSES} | {"none": 0}
+    for l in leads:
+        st = (l.stage or "").lower()
+        out[next((p for p in PROCESSES if STAGE_MATCH[p] in st), "none")] += 1
+    return out
+
+
+def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab], start: date, today: date,
+                    plans_by_partner: dict[str, dict] | None = None, money_items: list[list] | None = None,
+                    tree: PartnerTree | None = None) -> list[list]:
+    """Строки листа: первая это вся сеть, дальше партнёры (сначала сдавшие план, по алфавиту).
+
+    Факт считается с начала недели Сб-Пт по сегодня. Стрелка сравнивает его с теми же днями прошлой
+    недели, поэтому в пятницу вечером получается неделя к неделе."""
+    plans_by_partner = plans_by_partner or {}
+    money = (money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items) or []
+    upto = min(start + timedelta(days=6), today)
+    p_start = start - timedelta(days=7)
+    p_upto = p_start + (upto - start)
+    days = (upto - start).days + 1
+    total = {k: 0 for k in ("active", "no_touch", "f", "pf", "r", "pr", "c", "pc", "sum", "psum",
+                            "p_first", "p_rep", "p_cnt", "p_sum", *PROCESSES, "none")}
+    rows = []
+    for s in sorted(stats, key=lambda s: (s.name not in plans_by_partner, s.name.lower())):
+        tab = tabs_by_name.get(s.name)
+        st = stage_counts(s.active)
+        f, r = count_touches(tab, start, upto) if tab else (0, 0)
+        pf, pr = count_touches(tab, p_start, p_upto) if tab else (0, 0)
+        _, c, c_sum = _aggregate_sales(money, {s.name.lower()}, start, upto)
+        _, pc, pc_sum = _aggregate_sales(money, {s.name.lower()}, p_start, p_upto)
+        fact_days = sum(1 for d, dp in (tab.days.items() if tab else []) if start <= d <= upto and dp.has_fact)
+        share = round(100 * (1 - len(s.no_touch) / len(s.active))) if s.active else ""
+        pl = plans_by_partner.get(s.name)
+        plan = (lambda k: NO_PLAN) if pl is None else (lambda k: pl[k])
+        p_cnt = _sales_count(pl.get("personal_sales")) if pl else NO_PLAN
+        p_sum = round(float(pl.get("personal_total") or 0)) if pl else NO_PLAN
+        down = {x.lower() for x in (tree.downline(s.name) if tree else [])}
+        if down:
+            _, nc, n_sum = _aggregate_sales(money, down, start, upto)
+            _, _, pn_sum = _aggregate_sales(money, down, p_start, p_upto)
+            net = [_sales_count(pl.get("network_sales")) if pl else NO_PLAN, nc,
+                   round(float(pl.get("network_total") or 0)) if pl else NO_PLAN, round(n_sum),
+                   trend(n_sum, pn_sum, rub=True)]
+        else:
+            net = [""] * 5
+        rows.append([
+            s.label, len(s.active), len(s.no_touch), share, f"{fact_days} из {days}",
+            *[st[p] or "" for p in PROCESSES], st["none"] or "",
+            plan("first_touches"), f, trend(f, pf),
+            plan("repeat_touches"), r, trend(r, pr),
+            p_cnt, c, trend(c, pc),
+            p_sum, round(c_sum), trend(c_sum, pc_sum, rub=True),
+            *net,
+            f"{h(s.results.get('leads', 0))} / {h(s.goals.get('leads', 0))}",
+            s.activity, *[round(s.week.get(p, 0), 2) for p in PROCESSES],
+            *[round(s.month.get(p, 0), 2) for p in PROCESSES],
+            *[f"{h(s.results.get(k, 0))} / {h(s.goals.get(k, 0))}" for k, _, _ in RESULT_CATS if k != "leads"],
+        ])
+        for k, v in (("active", len(s.active)), ("no_touch", len(s.no_touch)), ("f", f), ("pf", pf), ("r", r),
+                     ("pr", pr), ("c", c), ("pc", pc), ("sum", c_sum), ("psum", pc_sum), *st.items()):
+            total[k] += v
+        if pl:
+            for k, v in (("p_first", pl["first_touches"]), ("p_rep", pl["repeat_touches"]), ("p_cnt", p_cnt),
+                         ("p_sum", p_sum)):
+                total[k] += v
+    share = round(100 * (1 - total["no_touch"] / total["active"])) if total["active"] else ""
+    head = [f"Вся сеть, партнёров: {len(stats)}", total["active"], total["no_touch"], share, "",
+            *[total[p] or "" for p in PROCESSES], total["none"] or "",
+            total["p_first"], total["f"], trend(total["f"], total["pf"]),
+            total["p_rep"], total["r"], trend(total["r"], total["pr"]),
+            total["p_cnt"], total["c"], trend(total["c"], total["pc"]),
+            total["p_sum"], round(total["sum"]), trend(total["sum"], total["psum"], rub=True)]
+    return [head + [""] * (len(WEEK_HEAD) - len(head)), *rows]

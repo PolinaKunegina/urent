@@ -23,6 +23,7 @@ from .config import Config, load_config
 from .network import (e, needs_evening_ping, render_evening_chat, render_partner_status,
                       split_message, split_rich)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
+from .money import TRANSFERS_TAB, parse_transfers
 from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
                            parse_money_sheet_snapshot, prev_sat_fri_week,
                            render_friday_reminder, render_managers_morning,
@@ -690,6 +691,38 @@ async def _load_money_snapshot(ctx, today):
         return [], [], PartnerTree(), []
 
 
+async def _load_transfers(ctx, today) -> list[list]:
+    """Переводы и перезачёты из «Денег»: в продажи не входят, в сводке идут отдельной строкой."""
+    money_id = await asyncio.to_thread(_setting, ctx, "money_sheet")
+    if not money_id:
+        return []
+    cfg = _cfg(ctx)
+
+    def _fetch():
+        from .setup_sheet import Sheet
+        from .sheets import google_session
+        sh = Sheet(google_session(cfg.service_account_file), money_id)
+        return parse_transfers(sh.get_values(f"'{TRANSFERS_TAB}'!A1:H5000"), today)
+
+    try:
+        return await asyncio.to_thread(_fetch)
+    except Exception:
+        log.info("Лист «%s» пока не прочитан", TRANSFERS_TAB, exc_info=True)
+        return []
+
+
+async def _refresh_week_sheet(ctx, net) -> None:
+    """Лист «Итоги недели, новый»: план и факт текущей недели со стрелками к прошлой."""
+    try:
+        from .report import week_sheet
+        money_items, _, tree, _ = await _load_money_snapshot(ctx, net.today)
+        start, _ = sat_fri_week(net.today)
+        plans = {p["partner"]: p for p in _store(ctx).get_weekly_plans(start.isoformat())}
+        await asyncio.to_thread(week_sheet, _cfg(ctx), net, plans, money_items, tree)
+    except Exception:
+        log.exception("Не удалось записать лист плана и факта недели")
+
+
 async def _plan_context(ctx, username: str) -> dict | None:
     net = await _network(ctx, with_gids=False)
     partner = net.directory.by_username(username or "")
@@ -733,7 +766,8 @@ async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
-                                  net.main_url(), money_items=money_items)
+                                  net.main_url(), money_items=money_items, today=net.today,
+                                  transfers=await _load_transfers(ctx, net.today))
     await _send(ctx, update.effective_chat.id, text)
 
 
@@ -1192,6 +1226,7 @@ async def job_money(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 log.warning(w)
         except Exception:
             log.exception("«Деньги»: не удалось обновить")
+        await _refresh_week_sheet(ctx, net)      # продажи пересчитаны: факт недели на листе сразу свежий
 
 
 async def cmd_setsovetnik(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1374,6 +1409,7 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await asyncio.to_thread(weekly_snapshot, cfg, net)
     except Exception:
         log.exception("Не удалось записать лист «Итоги недели»")
+    await _refresh_week_sheet(ctx, net)
     start, end = sat_fri_week(net.today)
     nxt_start, _ = next_sat_fri_week(net.today)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
@@ -1383,7 +1419,8 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
-                                  net.main_url(), money_items=money_items)
+                                  net.main_url(), money_items=money_items, today=net.today,
+                                  transfers=await _load_transfers(ctx, net.today))
     for chat_id in _manager_ids(ctx)[0]:
         try:
             await _send(ctx, chat_id, text)
@@ -1494,6 +1531,7 @@ async def _job_sync(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     plan = await asyncio.to_thread(_setting, ctx, "plan_sheet")
     for w in await asyncio.to_thread(sync, _cfg(ctx), net, None, plan):
         log.warning(w)
+    await _refresh_week_sheet(ctx, net)
 
 
 def main() -> None:

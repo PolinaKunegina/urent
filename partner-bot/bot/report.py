@@ -20,7 +20,7 @@ from .setup_sheet import (Sheet, backfill_history, bot_guide_is_current, ensure_
                           refresh_status_lists, migrate_statuses, header_note_requests,
                           ensure_structure, expand_history, fix_touch_columns, guide_is_current,
                           refresh_stage_criteria, repair_month_block, rewrite_bot_guide,
-                          rewrite_guide, sync_modes, upgrade_contact, write_summary)
+                          rewrite_guide, sync_modes, upgrade_contact, write_summary, write_week_sheet)
 from .setup_sheet import SUMMARY as SUMMARY_TAB
 from .sheets import fetch_xlsx, google_session, parse_partners
 from .workbook import parse_partner_tabs
@@ -231,6 +231,25 @@ def weekly_snapshot(cfg: Config, net: Network, session=None) -> None:
         mine = [s for s in net.reporting if s.sandbox == b.sandbox]
         write_summary(session, b.sheet_id, summary_rows(mine), stamp, tab="Итоги недели",
                       title=f"Итоги недели {week_label(start, end)} (снимок)")
+
+
+def week_sheet(cfg: Config, net: Network, plans_by_partner: dict, money_items: list, tree, session=None) -> None:
+    """Живой лист «Итоги недели, новый» в основной таблице: текущая неделя Сб-Пт, план и факт по этапам,
+    стрелки к прошлой неделе. Пишется вместе со «Сводкой». Старые «Сводка» и «Итоги недели» не меняются.
+    Новички из песочницы идут сюда же, с ростком в имени."""
+    from .partner_tree import WEEK_COLUMNS, WEEK_MAIN, sat_fri_week, week_label, week_sheet_rows
+    from .workbook import WEEK_TAB
+    main = next((b for b in net.books if not b.sandbox), None)
+    if main is None:
+        return
+    session = session or google_session(cfg.service_account_file)
+    start, end = sat_fri_week(net.today)
+    tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
+    rows = week_sheet_rows(net.reporting, tabs_by_name, start, net.today, plans_by_partner, money_items, tree)
+    title = [f"{week_label(start, end)}, день {(net.today - start).days + 1} из 7",
+             f"Итоги недели: план и факт · обновлено {datetime.now(cfg.tz):%d.%m.%Y %H:%M} · «К прошлой» сравнивает "
+             "факт с теми же днями прошлой недели, число рядом это разница"]
+    write_week_sheet(session, main.sheet_id, WEEK_TAB, title, WEEK_COLUMNS, rows, WEEK_MAIN, after="Итоги недели")
 
 
 def morning_text(net: Network) -> str:

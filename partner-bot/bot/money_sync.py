@@ -9,13 +9,40 @@ from .money import (MANUAL_CASH_HEAD, MANUAL_CASH_TAB, NETWORK_HEAD, NETWORK_TAB
                     parse_manual_cash, CASH_HEAD, DEALS_HEAD, LEADS_HEAD, Products, attendance_grid, calc_values,
                     cash_values, deals_values, funnel_deals, funnel_leads, keep_manual_visits,
                     keep_partner_marks, mark_later, money_rows, month_values, network_chain_values,
-                    network_tab_format_requests, parse_tracker_money, reconcile, visits_values, _txt)
+                    network_tab_format_requests, parse_tracker_money, reconcile, visits_values, _txt,
+                    TRANSFERS_HEAD, TRANSFERS_TAB, TRANSFERS_TOP, transfer_rows, transfers_sheet_values)
 from .modes import ARCHIVE, REPORTING
 from .products import PRODUCTS_TAB, parse_products
 from .setup_sheet import API, Sheet
 
 log = logging.getLogger(__name__)
-DATA_TABS = {"Сделки": 13, "Касса": 13, "Лиды": 7, "Посещения": 7, "Посещаемость": 12, "По месяцам": 9}
+DATA_TABS = {"Сделки": 14, "Касса": 14, "Лиды": 7, "Посещения": 7, "Посещаемость": 12, "По месяцам": 9}
+
+
+def transfers_tab_format_requests(gid: int) -> list[dict]:
+    """Первичное оформление листа «Переводы и перезачёты»: шапка на 4-й строке, ширины, рубли."""
+    head = TRANSFERS_TOP - 1
+    reqs = [
+        {"updateSheetProperties": {"properties": {"sheetId": gid, "gridProperties": {"frozenRowCount": TRANSFERS_TOP}},
+                                   "fields": "gridProperties.frozenRowCount"}},
+        {"repeatCell": {"range": {"sheetId": gid, "startRowIndex": head, "endRowIndex": head + 1,
+                                  "startColumnIndex": 0, "endColumnIndex": len(TRANSFERS_HEAD)},
+                        "cell": {"userEnteredFormat": {"backgroundColor": {"red": 0.93, "green": 0.95, "blue": 0.97},
+                                                       "textFormat": {"bold": True}}},
+                        "fields": "userEnteredFormat(backgroundColor,textFormat)"}},
+        {"repeatCell": {"range": {"sheetId": gid, "startRowIndex": 1, "endRowIndex": 2},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
+                        "fields": "userEnteredFormat.textFormat.bold"}},
+        {"repeatCell": {"range": {"sheetId": gid, "startRowIndex": TRANSFERS_TOP, "endRowIndex": 5000,
+                                  "startColumnIndex": 4, "endColumnIndex": 5},
+                        "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": '#,##0" ₽"'}}},
+                        "fields": "userEnteredFormat.numberFormat"}},
+    ]
+    for idx, px in enumerate([95, 170, 200, 260, 100, 280, 90, 130]):
+        reqs.append({"updateDimensionProperties": {
+            "range": {"sheetId": gid, "dimension": "COLUMNS", "startIndex": idx, "endIndex": idx + 1},
+            "properties": {"pixelSize": px}, "fields": "pixelSize"}})
+    return reqs
 
 
 def _checkbox(gid, col: int, rows: int) -> dict:
@@ -124,6 +151,17 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
 
     _write(sh, "Сделки", deals_values(deals, modes, links), len(DEALS_HEAD))
     _write(sh, "Касса", cash_values(cash), len(CASH_HEAD))
+    sep = sh.sep()
+    if TRANSFERS_TAB not in tabs_ids:               # переводы и перезачёты: рядом с «Кассой», в суммы не идут
+        names = list(tabs_ids)
+        idx = names.index("Касса") + 1 if "Касса" in names else None
+        gid = sh.add_tab(TRANSFERS_TAB, index=idx, rows=1000, cols=len(TRANSFERS_HEAD))
+        try:
+            sh.batch(transfers_tab_format_requests(gid))
+        except Exception:                           # оформление не должно останавливать пересчёт денег
+            log.exception("Не удалось оформить лист «%s»", TRANSFERS_TAB)
+        tabs_ids[TRANSFERS_TAB] = gid
+    _write(sh, TRANSFERS_TAB, transfers_sheet_values(transfer_rows(deals, cash), sep), len(TRANSFERS_HEAD))
     _write(sh, "Лиды", [LEADS_HEAD] + leads, len(LEADS_HEAD))
     _write(sh, "Посещения", visits_values(visits), 7)
     grid = attendance_grid(visits, [p.name for p in rep])
@@ -138,7 +176,6 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     partners_old = sh.get_values("'Партнёры'!A1:H400")
     prow = keep_partner_marks(partners_old, d.partners, modes, links, plan_names, cash)
     _write(sh, "Партнёры", prow, len(PARTNERS_HEAD))
-    sep = sh.sep()
     if NETWORK_TAB not in tabs_ids:
         names = list(tabs_ids)
         idx = names.index("Партнёры") + 1 if "Партнёры" in names else None
@@ -156,5 +193,6 @@ def run(session, store, net, money_id: str, tracker_id: str = "", admin=None, sk
     from datetime import datetime, timedelta, timezone
     stamp = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m %H:%M")
     _write(sh, "_расчёт", [["Обновлено"], [stamp], ["Замечания"], ["; ".join(warnings) or "нет"]], 1, start="T1")
-    log.info("«Деньги»: сделок %d, оплат %d, лидов %d, посещений %d", len(deals), len(cash), len(leads), len(visits))
+    log.info("«Деньги»: сделок %d, оплат %d, переводов %d, лидов %d, посещений %d", len(deals), len(cash),
+             len(transfer_rows(deals, cash)), len(leads), len(visits))
     return warnings
