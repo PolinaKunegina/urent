@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS questions (     -- вопрос из лички, переданный руководителю: куда нести ответ
+    admin_msg_id INTEGER PRIMARY KEY,      -- сообщение бота с вопросом в чате руководителя
+    user_id INTEGER,                       -- кто спросил
+    user_msg_id INTEGER,                   -- его сообщение с вопросом
+    who TEXT,
+    asked_at TEXT
+);
 """
 
 
@@ -84,6 +91,19 @@ class Store:
         with self.db:
             self.db.execute("INSERT INTO settings(key, value) VALUES (?, ?)"
                             " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    # ---------- вопросы из лички ----------
+
+    def add_question(self, admin_msg_id: int, user_id: int, user_msg_id: int, who: str, asked_at: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?)",
+                            (admin_msg_id, user_id, user_msg_id, who, asked_at))
+
+    def question(self, admin_msg_id: int) -> tuple[int, int, str] | None:
+        """(кто спросил, его сообщение, как его зовут) по сообщению бота с вопросом."""
+        row = self.db.execute("SELECT user_id, user_msg_id, who FROM questions WHERE admin_msg_id=?",
+                              (admin_msg_id,)).fetchone()
+        return (row[0], row[1], row[2] or "") if row else None
 
     # ---------- результаты месяца ----------
 

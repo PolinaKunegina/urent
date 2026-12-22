@@ -14,7 +14,7 @@ import logging
 import re
 from datetime import date, datetime
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
 from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, TypeHandler, filters)
@@ -69,6 +69,8 @@ HELP = (
     "/plan_all  Планы всех партнёров и сверка с фактом на сегодня; /plan_all прошл за прошлую неделю, "
     "/plan_all след планы на следующую\n"
     "План из чата: перешли мне сообщение партнёра с планом, запишу его как план на неделю\n"
+    "/questions  Получать вопросы, которые мне пишут в личку, и отвечать на них ответом на сообщение "
+    "(/questions off выключить)\n"
     "/status  Проверка настроек\n"
     "/bindchat  Отправить в чате (или теме), куда слать напоминания\n"
     "/pause  Пауза рассылок (до завтра 12:00, /pause 10.11.2027 до даты, /pause стоп без срока; /resume включить)\n"
@@ -321,8 +323,12 @@ async def _take_chat_plan(ctx, text: str, username: str, full_name: str, sent) -
     """Разбирает сообщение с планом и сохраняет его как план из чата. Итог: saved, kept (у партнёра уже
     есть план через /plan), nobody (автора нет в справочнике партнёров) или empty (цифр плана не нашлось)."""
     cfg = _cfg(ctx)
-    net = ctx.application.bot_data.get("net") or await _network(ctx, with_gids=False)
+    cached = ctx.application.bot_data.get("net")
+    net = cached or await _network(ctx, with_gids=False)
     partner = find_partner(net.directory, username, full_name)
+    if partner is None and cached is not None:   # партнёра могли добавить после последней сверки с таблицей
+        net = await _network(ctx, with_gids=False)
+        partner = find_partner(net.directory, username, full_name)
     if partner is None:
         return "nobody", None
     day = sent.astimezone(cfg.tz).date() if sent else _today(cfg)
@@ -403,12 +409,101 @@ async def _maybe_plan_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bo
     return True
 
 
+# ---------- вопросы из лички: человек пишет боту, руководитель отвечает через бота ----------
+
+async def cmd_questions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/questions: вопросы из лички приходят тому руководителю, кто набрал команду; /questions off выключает."""
+    if not _is_manager(ctx, update):
+        return await _deny(update)
+    store, u = _store(ctx), update.effective_user
+    if update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Эту команду набери у меня в личке: вопросы приходят туда.")
+        return
+    if (ctx.args or [""])[0].lower() in {"off", "выкл", "стоп"}:
+        store.set_setting("questions_to", "")
+        await update.effective_message.reply_text("Вопросы больше никому не пересылаю. Включить: /questions")
+        return
+    net = ctx.application.bot_data.get("net")
+    partner = net.directory.by_username(u.username or "") if net else None
+    store.set_setting("questions_to", str(u.id))
+    store.set_setting("questions_name", partner.name.split()[-1] if partner else (u.first_name or ""))
+    await update.effective_message.reply_text(
+        "Готово. Всё, что мне напишут в личку обычным сообщением, я буду приносить сюда. "
+        "Чтобы ответить, ответь на сообщение с вопросом (свайп влево или «Ответить»): твой текст уйдёт автору от моего имени. "
+        "Выключить: /questions off")
+
+
+async def _maybe_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Руководитель ответил на сообщение с вопросом: несём ответ тому, кто спрашивал."""
+    msg, u = update.effective_message, update.effective_user
+    store = _store(ctx)
+    asked = getattr(msg, "reply_to_message", None)
+    if asked is None or str(u.id) != (store.get_setting("questions_to") or ""):
+        return False
+    found = store.question(asked.message_id)
+    if found is None:
+        return False
+    user_id, user_msg_id, who = found
+    try:
+        await ctx.bot.send_message(
+            user_id, f"Ответ на твой вопрос:\n\n{msg.text}",
+            reply_parameters=ReplyParameters(message_id=user_msg_id, allow_sending_without_reply=True))
+    except Exception:
+        log.exception("Не удалось передать ответ на вопрос")
+        await msg.reply_text(f"Не получилось передать ответ: {who or 'автор'} остановил бота или удалил чат.")
+        return True
+    await msg.reply_text(f"Передал ответ: {who}." if who else "Передал ответ.")
+    return True
+
+
+async def _maybe_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Обычное сообщение боту в личку: передаём руководителю, который включил /questions."""
+    msg, u = update.effective_message, update.effective_user
+    store = _store(ctx)
+    to = store.get_setting("questions_to") or ""
+    if not to or str(u.id) == to or not (msg.text or "").strip():
+        return False
+    net = ctx.application.bot_data.get("net")
+    partner = net.directory.by_username(u.username or "") if net else None
+    who = partner.name if partner else (u.full_name or "без имени")
+    nick = f" (@{u.username})" if u.username else ""
+    try:
+        sent = await ctx.bot.send_message(
+            int(to), f"Вопрос от {who}{nick}:\n\n{msg.text}\n\nОтветь на это сообщение, и я передам ответ.")
+    except Exception:
+        log.exception("Не удалось передать вопрос")
+        return False
+    store.add_question(sent.message_id, u.id, msg.message_id, who,
+                       datetime.now(_cfg(ctx).tz).strftime("%d.%m.%Y %H:%M"))
+    name = store.get_setting("questions_name") or ""
+    await msg.reply_text(f"Передал твой вопрос{' ' + name_dative(name) if name else ''}. Ответ придёт сюда.")
+    return True
+
+
+def name_dative(name: str) -> str:
+    """«Полина» → «Полине», «Наталья» → «Наталье», «Антон» → «Антону»: кому передали вопрос."""
+    n = (name or "").strip()
+    low = n.lower()
+    if low.endswith("ия"):
+        return n[:-1] + "и"
+    if low.endswith(("а", "я")):
+        return n[:-1] + "е"
+    if low.endswith("й"):
+        return n[:-1] + "ю"
+    if low and low[-1] in "бвгджзклмнпрстфхцчшщ":
+        return n + "у"
+    return n
+
+
 async def on_private_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if await _maybe_answer(update, ctx):
+        return
     if await _maybe_plan_text(update, ctx):
         return
     if _is_manager(ctx, update) and await _maybe_sale(update, ctx):
         return
     if not ctx.user_data.get("join"):
+        await _maybe_question(update, ctx)
         return
     u = update.effective_user
     try:
@@ -1424,6 +1519,7 @@ def main() -> None:
     app.add_handler(CommandHandler("setsandbox", cmd_setsandbox))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("pause", cmd_pause))
+    app.add_handler(CommandHandler("questions", cmd_questions))
     app.add_handler(CommandHandler("resume", cmd_resume))
     app.add_handler(CommandHandler("events", cmd_events))
     app.add_handler(CommandHandler("settracker", cmd_settracker))

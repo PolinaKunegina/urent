@@ -171,6 +171,10 @@ def test_manager_forwards_partner_plan_to_the_bot(tmp_path, monkeypatch):
         return [], [], None, PRODUCTS
     monkeypatch.setattr(main, "_load_money_snapshot", no_money)
     monkeypatch.setattr(main, "_save_plans_sheet", lambda ctx, plans: None)
+
+    async def same_net(ctx, with_gids=True):                   # повторная сверка с таблицей: новых партнёров нет
+        return ctx.application.bot_data["net"]
+    monkeypatch.setattr(main, "_network", same_net)
     sent_at = datetime(2026, 12, 21, 7, 28, tzinfo=timezone.utc)
     replies = []
 
@@ -203,3 +207,83 @@ def test_manager_forwards_partner_plan_to_the_bot(tmp_path, monkeypatch):
     assert asyncio.run(main._maybe_plan_text(update("Привет, как дела?", "orlov"), ctx)) is False
     assert asyncio.run(main._maybe_plan_text(update(FREE_LOOSE, "nobody"), ctx)) is False
     assert all("—" not in r for r in replies)
+
+
+def test_partner_added_after_last_sync_is_found(tmp_path, monkeypatch):
+    """Партнёра завели командой /addpartner, справочник в памяти бота ещё старый: перечитываем таблицу."""
+    import bot.main as main
+    from zoneinfo import ZoneInfo
+
+    old = NS(directory=Directory.from_records([{"name": "Петрова Анна", "telegram": "@anna_p"}]))
+    fresh = NS(directory=Directory.from_records([{"name": "Петрова Анна", "telegram": "@anna_p"},
+                                                 {"name": "Орлов Пётр", "telegram": "@orlov"}]))
+    store = Store(str(tmp_path / "bot.db"))
+    ctx = NS(application=NS(bot_data={"cfg": NS(managers=[], tz=ZoneInfo("Europe/Moscow")), "store": store, "net": old}))
+
+    async def reload(ctx, with_gids=True):
+        ctx.application.bot_data["net"] = fresh
+        return fresh
+
+    async def no_money(ctx, today):
+        return [], [], None, PRODUCTS
+    monkeypatch.setattr(main, "_network", reload)
+    monkeypatch.setattr(main, "_load_money_snapshot", no_money)
+    monkeypatch.setattr(main, "_save_plans_sheet", lambda ctx, plans: None)
+    sent = datetime(2026, 12, 21, 7, 52, tzinfo=timezone.utc)
+    result, plan = asyncio.run(main._take_chat_plan(ctx, FREE_LOOSE, "orlov", "", sent))
+    assert result == "saved" and plan["partner"] == "Орлов Пётр"
+
+
+def test_question_goes_to_manager_and_answer_comes_back(tmp_path):
+    """Человек пишет боту в личку, вопрос приходит руководителю; тот отвечает на сообщение, ответ уходит автору."""
+    import bot.main as main
+    from zoneinfo import ZoneInfo
+
+    directory = Directory.from_records([{"name": "Петрова Анна", "telegram": "@anna_p"},
+                                        {"name": "Белова Полина", "telegram": "@boss"}])
+    store = Store(str(tmp_path / "bot.db"))
+    sent = []
+
+    async def send_message(chat_id, text, **kw):
+        sent.append((chat_id, text, kw))
+        return NS(message_id=500 + len(sent))
+    ctx = NS(application=NS(bot_data={"cfg": NS(managers=["boss"], tz=ZoneInfo("Europe/Moscow")), "store": store,
+                                      "net": NS(directory=directory)}),
+             bot=NS(send_message=send_message), args=[], user_data={})
+    replies = []
+
+    def update(text, user_id, username, reply_to=None, msg_id=10):
+        async def reply_text(t, **kw):
+            replies.append(t)
+        msg = NS(text=text, message_id=msg_id, reply_to_message=reply_to, reply_text=reply_text, forward_origin=None,
+                 date=datetime(2026, 12, 22, 19, 0, tzinfo=timezone.utc))
+        return NS(effective_message=msg, effective_chat=NS(type="private", id=user_id),
+                  effective_user=NS(id=user_id, username=username, full_name="Кто-то", first_name="Кто-то", is_bot=False))
+
+    # пока никто не включил /questions, вопросы никуда не идут
+    assert asyncio.run(main._maybe_question(update("Как поставить паузу?", 7, "anna_p"), ctx)) is False
+    asyncio.run(main.cmd_questions(update("/questions", 1, "boss"), ctx))
+    assert store.get_setting("questions_to") == "1" and store.get_setting("questions_name") == "Полина"
+
+    assert asyncio.run(main._maybe_question(update("Как поставить паузу?", 7, "anna_p", msg_id=42), ctx)) is True
+    chat_id, text, _ = sent[-1]
+    assert chat_id == 1 and text.startswith("Вопрос от Петрова Анна (@anna_p):") and "Как поставить паузу?" in text
+    assert replies[-1] == "Передал твой вопрос Полине. Ответ придёт сюда."
+    asked = NS(message_id=501)                                  # сообщение бота с вопросом в чате руководителя
+
+    # свой текст руководителя вопросом не считается; ответ на постороннее сообщение тоже никуда не уходит
+    assert asyncio.run(main._maybe_question(update("Заметка себе", 1, "boss"), ctx)) is False
+    assert asyncio.run(main._maybe_answer(update("Ответ", 1, "boss", reply_to=NS(message_id=999)), ctx)) is False
+    assert asyncio.run(main._maybe_answer(update("Ответ", 7, "anna_p", reply_to=asked), ctx)) is False
+
+    assert asyncio.run(main._maybe_answer(update("Команда /pause, до завтра 12:00", 1, "boss", reply_to=asked), ctx)) is True
+    chat_id, text, kw = sent[-1]
+    assert chat_id == 7 and text == "Ответ на твой вопрос:\n\nКоманда /pause, до завтра 12:00"
+    assert kw["reply_parameters"].message_id == 42
+    assert replies[-1] == "Передал ответ: Петрова Анна."
+
+    asyncio.run(main.cmd_questions(NS(**{**vars(update("/questions off", 1, "boss"))}), NS(**{**vars(ctx), "args": ["off"]})))
+    assert asyncio.run(main._maybe_question(update("Ещё вопрос", 7, "anna_p"), ctx)) is False
+    assert [main.name_dative(n) for n in ("Полина", "Наталья", "Антон", "Мария", "Андрей")] == \
+        ["Полине", "Наталье", "Антону", "Марии", "Андрею"]
+    assert all("—" not in r for r in replies + [t for _, t, _ in sent])
