@@ -12,7 +12,7 @@ from datetime import date
 from openpyxl import load_workbook
 
 from .events import (EVENT_COLS, EVENTS_TAB, GUESTS_TAB, LISTS_TAB, REPORT_TAB, build_report,
-                     event_columns_requests, events_tab_requests, events_tab_values, lists_values,
+                     event_choices, event_columns_requests, events_tab_requests, events_tab_values, lists_values,
                      parse_event_rows, parse_sovetnik_export, parse_tracker, report_format_requests,
                      report_rules, report_values, update_journal, _list_rule, _rng, _fill, _width, HEAD, YELLOW)
 from .setup_sheet import API, GUIDE_TAB, TOC, Sheet, _text_row, month_repair_requests, service_email
@@ -32,7 +32,7 @@ def ensure_event_sheets(sh: Sheet, partners: list[str]) -> dict[str, int]:
     if LISTS_TAB not in tabs:
         gid = sh.add_tab(LISTS_TAB, rows=300, cols=6)
         sh.batch([{"updateSheetProperties": {"properties": {"sheetId": gid, "hidden": True}, "fields": "hidden"}}])
-        sh.put(f"'{LISTS_TAB}'!A1", lists_values(sep, partners))
+        sh.put(f"'{LISTS_TAB}'!A1", lists_values(partners))
         tabs[LISTS_TAB] = gid
     else:   # партнёры меняются — список «Кто привёл» обновляем
         sh.clear(f"'{LISTS_TAB}'!F2:F300")
@@ -76,6 +76,18 @@ def ensure_event_sheets(sh: Sheet, partners: list[str]) -> dict[str, int]:
         sh.batch(reqs)
         tabs[REPORT_TAB] = gid
     return tabs
+
+
+def sync_event_lists(sh: Sheet, events: list, today: date) -> None:
+    """Колонки A и E листа «_списки» из справочника. Пишем, только если список изменился; пустые
+    строки в хвосте затирают прошедшие мероприятия и старую формулу."""
+    size = 299                                                # выпадающий список смотрит на A2:A300
+    have = sh.get_values(f"'{LISTS_TAB}'!A2:E{size + 1}")
+    for col, i, keys in zip("AE", (0, 4), event_choices(events, today)):
+        want = (keys + [""] * size)[:size]
+        now = [str(r[i]) if i < len(r) and r[i] is not None else "" for r in have]
+        if (now + [""] * size)[:size] != want:
+            sh.put(f"'{LISTS_TAB}'!{col}2", [[k] for k in want], raw=True)
 
 
 def needs_event_cols(tab) -> bool:
@@ -237,6 +249,7 @@ def run(session, store, books, cfg_tz, today: date, tracker_id: str = "", sovetn
 
     events = parse_event_rows(sh.get_values(f"'{EVENTS_TAB}'!A5:F500"))
     ev_by_key = {e.key: e for e in events}
+    sync_event_lists(sh, events, today)
 
     fresh = set()                                             # вкладки, где номера колонок только что сдвинулись
     for b in books:                                           # колонки мероприятий на вкладках

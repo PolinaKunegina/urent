@@ -94,18 +94,23 @@ def parse_event_rows(rows: list) -> list[Event]:
     return out
 
 
-def lists_values(sep: str, partners: list[str]) -> list[list]:
-    """Скрытый лист «_списки». A — мероприятия для выбора партнёром (текущая неделя и будущие,
-    по дате), B — типы, C — форматы, D — ведущие, E — все мероприятия (новые сверху), F — партнёры."""
-    ev = f"'{EVENTS_TAB}'!A{EV_FIRST}:G{EV_LAST}"
-    dates, names = f"'{EVENTS_TAB}'!A{EV_FIRST}:A{EV_LAST}", f"'{EVENTS_TAB}'!B{EV_FIRST}:B{EV_LAST}"
-    week = fx(f'=IFERROR(INDEX(SORT(FILTER({ev},{dates}>=TODAY()-WEEKDAY(TODAY(),3),{names}<>""),1,TRUE),0,7),"")',
-              sep)
-    every = fx(f'=IFERROR(INDEX(SORT(FILTER({ev},{names}<>""),1,FALSE),0,7),"")', sep)
+def event_choices(events: list[Event], today: date) -> tuple[list[str], list[str]]:
+    """(мероприятия для выбора партнёром: с понедельника текущей недели и дальше, по дате;
+    все мероприятия, новые сверху)."""
+    monday = today - timedelta(days=today.weekday())
+    by_day = sorted(events, key=lambda e: e.day)
+    return (list(dict.fromkeys(e.key for e in by_day if e.day >= monday)),
+            list(dict.fromkeys(e.key for e in reversed(by_day))))
+
+
+def lists_values(partners: list[str]) -> list[list]:
+    """Скрытый лист «_списки». A — мероприятия для выбора партнёром, B — типы, C — форматы, D — ведущие,
+    E — все мероприятия, F — партнёры. A и E бот пишет сам значениями (sync_event_lists): формула
+    в живой таблице молча отдавала пустоту."""
     head = ["Мероприятия для выбора (сами)", "Типы", "Форматы", "Ведущие (можно дописать)",
             "Все мероприятия (сами)", "Партнёры (сами)"]
     n = max(len(EVENT_TYPES), len(EVENT_FORMATS), len(HOSTS), len(partners), 1)
-    rows = [head, [week, EVENT_TYPES[0], EVENT_FORMATS[0], HOSTS[0], every, partners[0] if partners else ""]]
+    rows = [head, ["", EVENT_TYPES[0], EVENT_FORMATS[0], HOSTS[0], "", partners[0] if partners else ""]]
     for i in range(1, n):
         rows.append(["", *(lst[i] if i < len(lst) else "" for lst in (EVENT_TYPES, EVENT_FORMATS, HOSTS)),
                      "", partners[i] if i < len(partners) else ""])

@@ -41,9 +41,9 @@ def tab_with_events(name="Петрова Анна", clients=()):
 
 def test_event_key_and_lists():
     assert event_key(date(2026, 11, 19), " Бизнес-встреча ") == "19.11 · Бизнес-встреча"
-    rows = lists_values(";", ["Петрова Анна", "Орлов Пётр"])
+    rows = lists_values(["Петрова Анна", "Орлов Пётр"])
     assert rows[0][0].startswith("Мероприятия для выбора")
-    assert "TODAY()-WEEKDAY(TODAY();3)" in rows[1][0] and "INDEX(SORT(FILTER(" in rows[1][0]
+    assert not any(str(c).startswith("=") for r in rows for c in r)      # списки пишет бот, без формул
     assert rows[1][5] == "Петрова Анна" and rows[2][5] == "Орлов Пётр"
     evs = parse_event_rows([["19.11.2026", "Бизнес-встреча", "Бизнес-встреча", "Офлайн", "Кир", "5"],
                             ["", "пусто"], ["26.11.2026", "Завтрак"]])
@@ -282,3 +282,34 @@ def test_old_work_view_is_upgraded():
     assert len(up) == 1 and up[0]["updateFilterView"]["filter"]["filterViewId"] == 5
     new = [{"filterViewId": 5, "title": WORK_VIEW, "filterSpecs": up[0]["updateFilterView"]["filter"]["filterSpecs"]}]
     assert filter_view_upgrades(t, 9, new, ";") == []
+
+
+def test_event_list_is_written_as_values_and_only_on_change():
+    from bot.events_sync import sync_event_lists
+
+    class Lists:
+        def __init__(self):
+            self.rows, self.puts = [["", "Тип", "", "", ""]], 0
+
+        def get_values(self, rng):
+            return self.rows
+
+        def put(self, rng, values, raw=False):
+            assert raw
+            self.puts += 1
+            i = {"A": 0, "E": 4}[rng.split("!")[1][0]]
+            self.rows += [[""] * 5 for _ in range(len(values) - len(self.rows))]
+            for r, v in zip(self.rows, values):
+                r[i] = v[0]
+
+    past = Event(date(2026, 11, 13), "Прошедшая встреча")
+    monday = Event(date(2026, 11, 16), "Встреча понедельника")
+    sh = Lists()
+    sync_event_lists(sh, [EV[1], past, EV[0], monday], TODAY)               # TODAY это пятница
+    assert [r[0] for r in sh.rows if r[0]] == [monday.key, K1, K2]
+    assert [r[4] for r in sh.rows if r[4]] == [K2, K1, monday.key, past.key]
+    assert sh.rows[0][1] == "Тип" and sh.puts == 2
+    sync_event_lists(sh, [EV[1], past, EV[0], monday], TODAY)
+    assert sh.puts == 2
+    sync_event_lists(sh, [EV[1]], TODAY)
+    assert [r[0] for r in sh.rows if r[0]] == [K2]
