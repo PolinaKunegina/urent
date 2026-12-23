@@ -207,6 +207,7 @@ def source_options(events: list, tabs: list, today: date, top: int = 15) -> list
 
 # ---------- прогон (каждые 5 минут, вместе с мероприятиями) ----------
 
+LIST_ROWS = 300
 LIST_COLS = 8          # «_списки» создавались с шестью колонками (A–F), продуктам и источникам нужны G и H
 
 
@@ -214,6 +215,42 @@ def list_columns_request(gid: int, have: int) -> list[dict]:
     if have >= LIST_COLS:
         return []
     return [{"appendDimension": {"sheetId": gid, "dimension": "COLUMNS", "length": LIST_COLS - have}}]
+
+
+def mirror_lists(main: Sheet, sand: Sheet) -> bool:
+    """«_списки» в песочнице: копия значений из основной таблицы. Список в ячейке может ссылаться только
+    на лист своей таблицы, без него Google отклоняет колонки мероприятий и покупок (ошибка 400).
+    Переносим только то, из чего выбирают на вкладке: мероприятия, продукты, источники."""
+    ensure_list_columns(main)
+    rows = main.get_values(f"'{LISTS_TAB}'!A1:H{LIST_ROWS}")
+    if LISTS_TAB not in sand.tabs():
+        gid = sand.add_tab(LISTS_TAB, rows=LIST_ROWS, cols=LIST_COLS)
+        sand.batch([{"updateSheetProperties": {"properties": {"sheetId": gid, "hidden": True}, "fields": "hidden"}}])
+    want = _mirror_rows(rows)
+    if _mirror_rows(sand.get_values(f"'{LISTS_TAB}'!A1:H{LIST_ROWS}")) == want:
+        return False
+    sand.put(f"'{LISTS_TAB}'!A1", want, raw=True)       # пустые строки затирают то, что из списка ушло
+    return True
+
+
+def _mirror_rows(rows: list[list]) -> list[list]:
+    cell = lambda r, i: str(rows[r][i]) if r < len(rows) and i < len(rows[r]) and rows[r][i] is not None else ""
+    return [[cell(r, i) if i in (0, 6, 7) else "" for i in range(LIST_COLS)] for r in range(LIST_ROWS)]
+
+
+def list_rules_requests(gid: int, header: list) -> list[dict]:
+    """Списки на вкладке заново, по её заголовкам: после переноса в другую таблицу ссылка на «_списки» теряется."""
+    rows = (FIRST_ROW - 1, HEADER_ROW + CLIENT_ROWS)
+    names = [str(h or "").strip() for h in header]
+    rules = [("Мероприятие", f"='{LISTS_TAB}'!A2:A300", "Мероприятие из списка: текущая неделя и будущие"),
+             (PRODUCT_COLS[0], f"='{LISTS_TAB}'!{LIST_PRODUCTS}2:{LIST_PRODUCTS}100",
+              "Что купил клиент — из списка. Цену бот возьмёт из справочника.")]
+    out = [_list_rule(gid, *rows, names.index(n), src, strict=False, msg=msg) for n, src, msg in rules if n in names]
+    src_col = next((i for i, n in enumerate(names) if n.startswith("Откуда приш")), None)
+    if src_col is not None and PRODUCT_COLS[0] in names:
+        out.append(_list_rule(gid, *rows, src_col, f"='{LISTS_TAB}'!{LIST_SOURCES}2:{LIST_SOURCES}200",
+                              strict=False, msg="Мероприятие из списка или свой вариант"))
+    return out
 
 
 def ensure_list_columns(sh: Sheet) -> None:
@@ -224,8 +261,9 @@ def ensure_list_columns(sh: Sheet) -> None:
     if p:
         sh.batch(list_columns_request(p["sheetId"], p.get("gridProperties", {}).get("columnCount", 0)))
 
-def run(session, store, books, today: date, events: list, money_id: str = "") -> list[str]:
-    """Колонки покупок на вкладках, списки продуктов и источников, продукт сам, журнал покупок."""
+def run(session, store, books, today: date, events: list, money_id: str = "", skip=frozenset()) -> list[str]:
+    """Колонки покупок на вкладках, списки продуктов и источников, продукт сам, журнал покупок.
+    skip: (таблица, вкладка), где в этом прогоне уже вставлены колонки: их номера устарели, ждём следующего."""
     warnings = []
     main = next((b for b in books if not b.sandbox), None)
     if main is None:
@@ -251,6 +289,8 @@ def run(session, store, books, today: date, events: list, money_id: str = "") ->
         data = []
         for t in b.tabs:
             if t.name not in b.gids or t.name in archived:      # архивные вкладки не трогаем
+                continue
+            if (b.sheet_id, t.name) in skip:
                 continue
             try:
                 if upgrade_product_cols(bsh, t, b.gids[t.name], today):

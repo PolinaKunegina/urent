@@ -238,12 +238,21 @@ def run(session, store, books, cfg_tz, today: date, tracker_id: str = "", sovetn
     events = parse_event_rows(sh.get_values(f"'{EVENTS_TAB}'!A5:F500"))
     ev_by_key = {e.key: e for e in events}
 
+    fresh = set()                                             # вкладки, где номера колонок только что сдвинулись
     for b in books:                                           # колонки мероприятий на вкладках
         bsh = sh if b is main else Sheet(session, b.sheet_id)
+        if b is not main and b.tabs:                          # списки для выбора нужны и в песочнице
+            try:
+                from .products import mirror_lists
+                mirror_lists(sh, bsh)
+            except Exception as exc:
+                log.exception("Списки в песочнице")
+                warnings.append(f"Списки в песочнице не обновились ({exc.__class__.__name__})")
         for t in b.tabs:
             if t.name in b.gids:
                 try:
-                    upgrade_event_cols(bsh, t, b.gids[t.name], today)
+                    if upgrade_event_cols(bsh, t, b.gids[t.name], today):
+                        fresh.add((b.sheet_id, t.name))
                 except Exception as exc:
                     log.exception("Колонки мероприятий: %s", t.name)
                     warnings.append(f"{t.name}: колонки мероприятий не добавились ({exc.__class__.__name__})")
@@ -260,7 +269,7 @@ def run(session, store, books, cfg_tz, today: date, tracker_id: str = "", sovetn
     if products_on:                                           # покупки: колонки, списки, журнал (/products on)
         try:
             from .products import run as run_products
-            warnings += run_products(session, store, books, today, events, money_id)
+            warnings += run_products(session, store, books, today, events, money_id, skip=fresh)
         except Exception as exc:
             log.exception("Покупки: не удалось обновить")
             warnings.append(f"Покупки не обновились ({exc.__class__.__name__})")

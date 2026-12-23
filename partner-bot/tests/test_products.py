@@ -102,3 +102,69 @@ def test_lists_sheet_gets_room_for_products():
     from bot.products import list_columns_request
     assert list_columns_request(5, 6) == [{"appendDimension": {"sheetId": 5, "dimension": "COLUMNS", "length": 2}}]
     assert list_columns_request(5, 8) == []
+
+
+class FakeSheet:
+    """Таблица в памяти: листы со значениями и журнал записей."""
+    def __init__(self, tabs):
+        self.data, self.batches, self.puts = tabs, [], []
+
+    def tabs(self):
+        return {name: i for i, name in enumerate(self.data)}
+
+    def get_values(self, rng):
+        return self.data[rng.split("!")[0].strip("'")]
+
+    def add_tab(self, title, index=None, rows=300, cols=26):
+        self.data[title] = []
+        return 77
+
+    def batch(self, requests):
+        self.batches += requests
+
+    def put(self, rng, values, raw=False):
+        assert raw
+        self.puts.append(rng)
+        self.data[rng.split("!")[0].strip("'")] = [r[:] for r in values]
+
+
+def test_sandbox_gets_hidden_lists_from_main(monkeypatch):
+    from bot import products
+    monkeypatch.setattr(products, "ensure_list_columns", lambda sh: None)
+    main = FakeSheet({"_списки": [["Мероприятия", "", "", "", "", "Партнёры", "Продукты", "Откуда"],
+                                  ["26.11 · Завтрак", "Тип", "", "", "", "Петрова Анна", "Книга ЛУ", "нетворкинг"],
+                                  ["27.11 · Встреча", "", "", "", "", "Орлов Пётр", "Подписка"]]})
+    sand = FakeSheet({"Оглавление": []})
+    assert products.mirror_lists(main, sand) is True
+    got = sand.data["_списки"]
+    assert (got[1][0], got[1][6], got[1][7], got[2][6]) == ("26.11 · Завтрак", "Книга ЛУ", "нетворкинг", "Подписка")
+    assert not any("Петрова" in c or "Орлов" in c for r in got for c in r)      # чужие имена новичкам не уходят
+    assert sand.batches[0]["updateSheetProperties"]["properties"] == {"sheetId": 77, "hidden": True}
+    assert products.mirror_lists(main, sand) is False and len(sand.puts) == 1   # без изменений не пишем
+    main.data["_списки"].pop()
+    assert products.mirror_lists(main, sand) is True and sand.data["_списки"][2][6] == ""
+
+
+def test_lists_are_restored_after_promotion():
+    from bot.products import list_rules_requests
+    head = ["№", "Имя клиента", "Контакт", "Откуда пришёл", "Текущий статус", "Продукт", "Покупки (пишет бот)",
+            "Что происходит", "Мероприятие", "Был"]
+    rules = {r["setDataValidation"]["range"]["startColumnIndex"]:
+             r["setDataValidation"]["rule"]["condition"]["values"][0]["userEnteredValue"]
+             for r in list_rules_requests(9, head)}
+    assert rules == {8: "='_списки'!A2:A300", 5: "='_списки'!G2:G100", 3: "='_списки'!H2:H200"}
+    assert list_rules_requests(9, []) == []
+
+
+def test_products_wait_when_event_columns_just_moved(monkeypatch):
+    from types import SimpleNamespace as NS
+    from bot import products
+    called = []
+    monkeypatch.setattr(products, "upgrade_product_cols", lambda sh, t, gid, today: called.append(t.name) or True)
+    monkeypatch.setattr(products, "ensure_list_columns", lambda sh: None)
+    monkeypatch.setattr(products, "Sheet", lambda session, sid: NS(clear=lambda r: None, put=lambda *a, **k: None))
+    a, b = tab([], name="Петрова Анна"), tab([], name="Орлов Пётр")
+    book = NS(sandbox=False, sheet_id="B", tabs=[a, b], gids={a.name: 1, b.name: 2}, directory=NS(partners=[]))
+    store = NS(purchases=lambda: [], add_purchases=lambda new: None)
+    products.run(None, store, [book], TODAY, [], skip={("B", "Петрова Анна")})
+    assert called == ["Орлов Пётр"]

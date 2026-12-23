@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -15,8 +16,9 @@ from .config import Config
 from .partners import Directory, _key
 from .setup_sheet import PARTNERS, Sheet, ensure_structure, write_toc
 from .sheets import PARTNERS_HEADER, fetch_xlsx, google_session, parse_partners
-from .workbook import col_letter
+from .workbook import HEADER_ROW, col_letter
 
+log = logging.getLogger(__name__)
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 SANDBOX_DAYS = 14
 FORBIDDEN = re.compile(r"[\[\]*?:/\\'\"]")
@@ -148,6 +150,12 @@ def promote(cfg: Config, name_query: str, today: date, session=None) -> Added:
     new_gid = r.json()["sheetId"]
     main.batch([{"updateSheetProperties": {"properties": {"sheetId": new_gid, "title": p.name},
                                            "fields": "title"}}])
+    try:                                                # списки для выбора: ссылки на лист песочницы здесь не работают
+        from .products import list_rules_requests
+        header = main.get_values(f"'{p.name}'!A{HEADER_ROW}:AZ{HEADER_ROW}")
+        main.batch(list_rules_requests(new_gid, header[0] if header else []))
+    except Exception:
+        log.exception("Списки после переноса: %s", p.name)
     main.append(f"'{PARTNERS}'!A:D", [[p.name, p.telegram, ", ".join(p.aliases),
                                        (p.added or today).isoformat()]])
     access = _grant(session, main, p.name, p.emails)   # доступ к основной таблице — по той же почте
