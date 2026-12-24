@@ -25,6 +25,7 @@ from .network import (e, needs_evening_ping, render_evening_chat, render_partner
                       split_message, split_rich)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
 from .money import TRANSFERS_TAB, parse_transfers
+from .partner_tree import cash_summary
 from .partner_tree import (PartnerTree, compute_turnover, next_sat_fri_week,
                            parse_money_sheet_snapshot, prev_sat_fri_week,
                            render_friday_reminder, render_managers_morning,
@@ -820,7 +821,8 @@ async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[st
     plans = _week_plans(ctx, net, start, money_items if start <= net.today else None)
     text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers,
                             tab_urls={s.name: net.tab_url(s.name) for s in net.reporting},
-                            report_url=net.summary_url(), money_url=await _money_url(ctx))
+                            report_url=net.summary_url(), money_url=await _money_url(ctx),
+                            cash=cash_summary(money_items, start, min(end, net.today)) if start <= net.today else None)
     labels = {"prev": "Прошлая неделя", "cur": "Сегодня", "next": "Планы на следующую"}
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(labels[m], callback_data=f"planall:{m}")
                                     for m in ("prev", "cur", "next") if m != mode]])

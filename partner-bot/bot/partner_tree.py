@@ -9,6 +9,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from .funnel import is_fee
 from .funnel import (BIG, FIRST, KLU, LICENSE, PROF, REPEAT, STEP_TITLES, TOTAL, percent, sales_by_step,
                      title_of)
 from .money import MATCHED, WHY_NO_PAYMENT, Cash, _day, _num
@@ -208,7 +209,7 @@ def _aggregate_sales(rows: list[list], partners_set: set[str], start: date, end:
             continue
         if partner.lower() not in partners_set:
             continue
-        if prod.lower() == "оргвзнос":
+        if is_fee(prod):
             continue
         by_prod[title_of(prod, amount) or "Без названия"].append(amount)
         total_count += 1
@@ -236,7 +237,7 @@ def compute_turnover(partner: str, start: date, end: date, money_items: list[lis
         if c.partner and c.partner.lower() == partner.lower()
         and start <= c.day <= end
         and c.check != MATCHED
-        and (c.product or "").lower() != "оргвзнос"
+        and not is_fee(c.product or "") and not is_fee(c.item or "")
     ]
     return TurnoverSummary(
         partner=partner,
@@ -477,6 +478,21 @@ def _who(s: PartnerStats, urls: dict[str, str] | None, short: bool = False) -> s
 
 def _money_link(money_url: str) -> list[str]:
     return [f'<a href="{html.escape(money_url)}">Открыть таблицу «Деньги»</a>'] if money_url else []
+
+
+def cash_summary(money_items: list[list], start: date, end: date) -> dict:
+    """Вся касса за период, с планом партнёр или без: сколько пришло и из чего это сложилось.
+    {"total", "sales": (шт, ₽), "subs": (шт, ₽), "fees": (шт, ₽)}"""
+    data = (money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items) or []
+    out = {"sales": [0, 0.0], "subs": [0, 0.0], "fees": [0, 0.0]}
+    for r in data:
+        if len(r) < 4 or not isinstance(r[0], date) or not (start <= r[0] <= end):
+            continue
+        prod, amount = str(r[2] or ""), float(r[3] or 0)
+        kind = "fees" if is_fee(prod) else "subs" if "подписк" in prod.lower() else "sales"
+        out[kind][0] += 1
+        out[kind][1] += amount
+    return {"total": sum(v[1] for v in out.values()), **{k: tuple(v) for k, v in out.items()}}
 
 
 def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
@@ -726,7 +742,8 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
                      start: date, end: date, today: date,
                      plans_by_partner: dict[str, dict] | None = None,
                      turnovers: dict[str, TurnoverSummary] | None = None,
-                     tab_urls: dict[str, str] | None = None, report_url: str = "", money_url: str = "") -> str:
+                     tab_urls: dict[str, str] | None = None, report_url: str = "", money_url: str = "",
+                     cash: dict | None = None) -> str:
     """Планы всех партнёров на неделю Сб-Пт одним сообщением.
 
     Неделя ещё не началась: только планы. Текущая: сверка плана с фактом на сегодня, цвет с поправкой
@@ -800,8 +817,13 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
             out.append(f"{_pace_light(f / p if p else None, pace)} {_e(title)}: <b>{f} из {p}</b>"
                        + (f" · {pc}%" if pc is not None else ""))
         pc = _pct(tot_f["sum"], tot_p["sum"])
-        out.append(f"💰 Деньги: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
-                   + (f" · {pc}%" if pc is not None else ""))
+        out.append(f"💰 Деньги по плану: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
+                   + (f" · {pc}%" if pc is not None else "") + " (только у кого есть план)")
+    if cash and not future:              # вся касса сети, чтобы строка выше не читалась как общий приход
+        parts = [f"{name} {fmt_rub(cash[k][1])} ({cash[k][0]})" for k, name in
+                 (("sales", "продажи"), ("subs", "подписки"), ("fees", "оргвзносы")) if cash[k][0]]
+        out.append(f"🏦 Касса за неделю, вся сеть: <b>{fmt_rub(cash['total'])}</b>"
+                   + (" · " + " · ".join(parts) if parts else ""))
 
     def month_line(s: PartnerStats) -> list[str]:
         """Цель и факт месяца из блока «Мой месяц» на вкладке, в том же порядке цель/факт."""

@@ -19,10 +19,15 @@ SALE_STEPS = list(STEP_TITLES)
 STEP_PRICES = {KLU: 5000.0, PROF: 95000.0, LICENSE: 125000.0}
 
 
+def is_fee(product: str) -> bool:
+    """Оргвзнос за встречу, как бы он ни звался в кассе («… — Организационный взнос»). Продажей не считается."""
+    return bool(re.search(r"оргвзнос|орг\. ?взнос|организационн\w* взнос", (product or "").lower()))
+
+
 def step_of(product: str, price: float | None = 0) -> str | None:
     """К какому шагу воронки относится продукт; None, если он не из воронки (баня, подписка, оргвзнос)."""
     n = (product or "").lower().replace("ё", "е")
-    if re.search(r"оргвзнос|орг\. ?взнос|организацион", n):
+    if is_fee(n):
         return None
     if re.search(r"\bклу\b|книг|игра в себя", n):
         return KLU

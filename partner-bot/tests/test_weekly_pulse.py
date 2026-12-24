@@ -397,7 +397,7 @@ def test_plans_all_reconciliation_and_next_week():
     assert 'план сдали 1 из 2: <a href="https://x/anna">Петрова А.</a>' in cur
     assert '<b><a href="https://x/anna">Петрова Анна</a></b> · 12%' in cur          # 1 продажа из 8, касания не в счёт
     assert "🔴 Первый контакт: <b>1 из 10</b> · 10%" in cur        # к 5-му дню ждём 71% плана
-    assert "💰 Деньги: <b>5 000 из 130 000 ₽</b> · 4%" in cur
+    assert "💰 Деньги по плану: <b>5 000 из 130 000 ₽</b> · 4% (только у кого есть план)" in cur
     assert "🔴 <b>Отстают от плана · 1</b>" in cur
     assert "🔴 Повторное касание: <b>1 из 5</b> · 20%" in cur and "🔴 Трек КЛУ: <b>1 из 7</b> · 14%" in cur
     assert "🔴 Профессия 95: <b>0 из 1</b> · 0%" in cur
@@ -412,6 +412,19 @@ def test_plans_all_reconciliation_and_next_week():
     assert "⚪ <b>Без плана · 1</b>" in cur
     assert '<a href="https://x/orlov">Орлов П.</a>: 1-й контакт 0/1 · повт. 0/0' in cur   # плана нет: 0/факт
     assert "Цифры идут как план/факт" in cur
+    from bot.partner_tree import _aggregate_sales, cash_summary
+    week_cash = [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+                 [date(2026, 12, 20), "Орлов Пётр", "Трек КЛУ", 5000, "вход"],
+                 [date(2026, 12, 21), "", "Подписка в бизнес-клуб", 8500, "подписка"],
+                 [date(2026, 12, 22), "Петрова Анна", "Встреча года: Организационный взнос", 1500, ""],
+                 [date(2026, 12, 30), "Петрова Анна", "Трек КЛУ", 5000, "вход"]]
+    cs = cash_summary(week_cash, start, today)
+    assert cs == {"total": 15000, "sales": (1, 5000), "subs": (1, 8500), "fees": (1, 1500)}
+    # оргвзнос под названием встречи продажей не считается
+    assert _aggregate_sales(week_cash[1:], {"петрова анна"}, start, today)[1:] == (0, 0)
+    with_cash = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn, cash=cs)
+    assert ("🏦 Касса за неделю, вся сеть: <b>15 000 ₽</b> · продажи 5 000 ₽ (1) · подписки 8 500 ₽ (1) · "
+            "оргвзносы 1 500 ₽ (1)") in with_cash
     assert render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn,
                             money_url="https://x/money").endswith('<a href="https://x/money">Открыть таблицу «Деньги»</a>')
     assert "—" not in cur
