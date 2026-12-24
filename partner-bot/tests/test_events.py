@@ -139,7 +139,7 @@ def test_event_columns_inserted_and_month_block_reassembled():
     assert '"stringValue": "Мероприятие"' in text and '"type": "BOOLEAN"' in text
     assert "='_списки'!A2:A300" in text and '"uri": "#gid=7&range=AD4"' in text
     clear = [r["updateCells"]["range"] for r in reqs if "updateCells" in r and "range" in r["updateCells"]]
-    assert (clear[0]["startColumnIndex"], clear[0]["endColumnIndex"]) == (16, 17)   # хвост сдвинутого блока
+    assert (clear[0]["startColumnIndex"], clear[0]["endColumnIndex"]) == (15, 17)   # хвост сдвинутого блока
 
 
 def test_guest_goes_to_partner_tab():

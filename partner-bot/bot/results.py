@@ -13,8 +13,9 @@ from datetime import date
 
 from .store import Store
 from .funnel import step_of
-from .workbook import (MONTHS_NOM, RESULT_CATS, SALE_CATS, PartnerTab, col_letter, month_result_row,
-                       new_leads_in_month, result_cats)
+from .funnel import STEP_TITLES
+from .workbook import (BIG_CAT, MONTHS_NOM, RESULT_CATS, SALE_CATS, PartnerTab, col_letter, month_cats,
+                       month_result_row, new_leads_in_month, result_cats)
 
 log = logging.getLogger(__name__)
 
@@ -98,13 +99,18 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
         if t.month_col is None or not t.month_ok:     # блок ещё не собран под новые подписи: это сделает sync
             continue
         c0 = t.month_col
+        n = len(month_cats(t.month_big))
+        if counts.get((t.name, BIG_CAT)) and not t.month_big:
+            # первая продажа пакета от 280: подпись справа от блока, по ней sync соберёт блок с новой колонкой
+            data.append({"range": f"'{t.name}'!{col_letter(c0 + n + 2)}1", "values": [[STEP_TITLES[BIG_CAT]]]})
         data.append({"range": f"'{t.name}'!{col_letter(c0)}1",
                      "values": [[f"Мой месяц: {MONTHS_NOM[today.month - 1]}"]]})
-        data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + len(RESULT_CATS))}3",
-                     "values": [month_result_row({k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}, c0, sep)]})
+        data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + n)}3",
+                     "values": [month_result_row({k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}, c0, sep,
+                                                 t.month_big)]})
         if rollover:
-            data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + len(RESULT_CATS))}2",
-                         "values": [[""] * len(RESULT_CATS)]})
+            data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
+                         "values": [[""] * n]})
     if data:
         r = sheet.s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sheet.id}/values:batchUpdate",
                          json={"valueInputOption": "USER_ENTERED", "data": data}, timeout=60)

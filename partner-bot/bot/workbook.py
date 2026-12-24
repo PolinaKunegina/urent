@@ -103,6 +103,12 @@ RESULT_CATS = [   # (ключ, подпись, по какому статусу 
     ("c240", STEP_TITLES["c240"], r"(?<!\d)(?:240|280)(?!\d)"),   # ключ прежний: история результатов не теряется
 ]
 SALE_CATS = [k for k, _, rx in RESULT_CATS if rx]
+BIG_CAT = "c240"               # колонка пакетов от 280 есть не у всех: только где стоит цель или была продажа
+
+
+def month_cats(big: bool = False) -> list[tuple]:
+    """Шаги блока «Мой месяц» на вкладке: без пакетов от 280, пока они партнёру не нужны."""
+    return [c for c in RESULT_CATS if big or c[0] != BIG_CAT]
 # подписи блока до 24.12.2026: цели из-под них переезжают в новые колонки
 OLD_CAT_TITLES = {"leads": ["новые контакты"], "c95": ["партнёры 95"], "c240": ["партнёры 280", "партнёры 240"],
                   "c5000": ["маленький продукт"]}
@@ -173,6 +179,7 @@ class PartnerTab:
     contact_col: int | None = None                   # «Контакт (по желанию)»
     month_cols: dict = field(default_factory=dict)   # категория -> колонка её подписи в «Мой месяц»
     month_ok: bool = True                            # подписи стоят подряд, как задумано
+    month_big: bool = False                          # в блоке есть колонка «Пакет 280 и выше»
     month_end: int = 0                               # колонка за последней ячейкой блока
     next_what_col: int | None = None
     desc_col: int | None = None                      # «Что происходит»
@@ -252,24 +259,31 @@ def _parse_month(tab: PartnerTab, top: list[tuple]) -> None:
             if _norm(v).startswith("мой месяц"):
                 tab.month_col = c
                 labels = {_norm(x): i for i, x in enumerate(row) if i > c and x not in (None, "")}
-                ok = True
-                old = any(_norm(x) in labels for xs in OLD_CAT_TITLES.values() for x in xs)
-                for k, (key, title, _) in enumerate(RESULT_CATS):
-                    names = [title, *OLD_CAT_TITLES.get(key, [])]
-                    col = next((labels[_norm(x)] for x in names if _norm(x) in labels), None if old else c + 1 + k)
-                    ok = ok and col == c + 1 + k and (not labels or _norm(title) in labels)   # подпись переименовали — пишем заново
-                    if col is None:              # прежний блок: такого шага в нём ещё не было
-                        continue
-                    tab.month_cols[key] = col
+                found = {}
+                for key, title, _ in RESULT_CATS:          # и новые подписи, и прежние: цели из-под них переезжают
+                    col = next((labels[_norm(x)] for x in [title, *OLD_CAT_TITLES.get(key, [])] if _norm(x) in labels),
+                               None)
+                    if col is not None:
+                        found[key] = col
+                if not labels:                             # есть только подпись блока: шаги стоят по порядку
+                    found = {key: c + 1 + k for k, (key, _, _) in enumerate(month_cats())}
+                for key, col in found.items():
                     get = lambda rr: top[rr][col] if rr < len(top) and col < len(top[rr]) else None
                     g, res = _num(get(r + 1)), _result_num(get(r + 2))
                     if g is not None:
                         tab.goals[key] = g
                     if res is not None:
                         tab.results[key] = res
+                # пакеты от 280 показываем там, где колонка уже есть, стоит цель или была продажа
+                tab.month_big = (_norm(STEP_TITLES[BIG_CAT]) in labels or bool(tab.goals.get(BIG_CAT))
+                                 or bool(tab.results.get(BIG_CAT)))
+                want = month_cats(tab.month_big)
                 done = labels.get(_norm(TOTAL), labels.get("выполнено"))
-                tab.month_ok = ok and done in (None, c + 1 + len(RESULT_CATS)) and "выполнено" not in labels
-                tab.month_end = max([*tab.month_cols.values(), done or 0]) + 1
+                tab.month_cols = found
+                tab.month_ok = not labels or (
+                    all(labels.get(_norm(t)) == c + 1 + k for k, (_, t, _) in enumerate(want))
+                    and done in (None, c + 1 + len(want)) and "выполнено" not in labels)
+                tab.month_end = max([*found.values(), done or 0, c]) + 1
                 return
 
 
@@ -437,9 +451,9 @@ def partner_links(gid: int, plan_col: int, toc_gid: int | None, guide_gid: int |
     return reqs
 
 
-def header_protection_ranges(sheet_id: int, width: int) -> list[dict]:
+def header_protection_ranges(sheet_id: int, width: int, big: bool = False) -> list[dict]:
     """Строки 1–4 под защитой, кроме ячеек целей месяца (их вписывает партнёр)."""
-    g0, g1 = MONTH_COL + 1, MONTH_COL + 1 + len(RESULT_CATS)
+    g0, g1 = MONTH_COL + 1, MONTH_COL + 1 + len(month_cats(big))
 
     def r(r0, r1, c0, c1):
         return {"sheetId": sheet_id, "startRowIndex": r0, "endRowIndex": r1,
@@ -447,7 +461,7 @@ def header_protection_ranges(sheet_id: int, width: int) -> list[dict]:
     return [r(0, 1, 0, width), r(1, 2, 0, g0), r(1, 2, g1, width), r(2, HEADER_ROW, 0, width)]
 
 
-def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";") -> list[str]:
+def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";", big: bool = False) -> list[str]:
     """Строка результатов: «8 · 80%», факт и конверсия шага. Без цели только факт.
 
     Процент считает сама таблица: вписали цель, и он сразу на месте. Последняя ячейка это выполнение
@@ -456,24 +470,26 @@ def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";") -> list
         goal = f"{col_letter(col)}2"
         fact = int(fact or 0)
         return fx(f'={fact}&IF(N({goal})>0," · "&ROUND(100*{fact}/{goal})&"%","")', sep)
-    n = len(RESULT_CATS)
-    return [*[cell(results.get(k, 0), c0 + 1 + i) for i, (k, _, _) in enumerate(RESULT_CATS)],
-            cell(sum(int(results.get(k, 0) or 0) for k in SALE_CATS), c0 + 1 + n)]
+    cats = month_cats(big)
+    return [*[cell(results.get(k, 0), c0 + 1 + i) for i, (k, _, _) in enumerate(cats)],
+            cell(sum(int(results.get(k, 0) or 0) for k, _, rx in cats if rx), c0 + 1 + len(cats))]
 
 
 def month_block_values(today: date, sep: str = ";", goals: dict | None = None, results: dict | None = None,
-                       c0: int = MONTH_COL) -> list[list]:
+                       c0: int = MONTH_COL, big: bool = False) -> list[list]:
     m = MONTHS_NOM[today.month - 1]
-    keys = [k for k, _, _ in RESULT_CATS]
-    sales = f"{col_letter(c0 + 1 + keys.index(SALE_CATS[0]))}2:{col_letter(c0 + 1 + keys.index(SALE_CATS[-1]))}2"
-    return [[f"Мой месяц: {m}", *[t for _, t, _ in RESULT_CATS], TOTAL],
+    cats = month_cats(big)
+    keys = [k for k, _, _ in cats]
+    sale = [i for i, (_, _, rx) in enumerate(cats) if rx]
+    sales = f"{col_letter(c0 + 1 + sale[0])}2:{col_letter(c0 + 1 + sale[-1])}2"
+    return [[f"Мой месяц: {m}", *[t for _, t, _ in cats], TOTAL],
             ["Цель (впишите)", *[(goals or {}).get(k, "") for k in keys],
              fx(f'=IF(SUM({sales})=0,"",SUM({sales}))', sep)],
-            ["Факт и конверсия", *month_result_row(results or {}, c0, sep)]]
+            ["Факт и конверсия", *month_result_row(results or {}, c0, sep, big)]]
 
 
-def month_block_requests(sheet_id: int) -> list[dict]:
-    n = len(RESULT_CATS)
+def month_block_requests(sheet_id: int, big: bool = False) -> list[dict]:
+    n = len(month_cats(big))
 
     def rng(r0, r1, c0, c1):
         return {"sheetId": sheet_id, "startRowIndex": r0, "endRowIndex": r1,

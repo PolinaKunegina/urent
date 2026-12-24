@@ -846,13 +846,14 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
 # ---------- лист «Итоги недели, новый»: база, люди на этапах, план и факт, стрелки к прошлой неделе ----------
 
 # (группа, колонки): строка групп идёт над строкой заголовков
+WEEK_STEPS = [KLU, PROF, LICENSE]        # пакеты от 280 в общем листе не показываем, в итог продаж они входят
 WEEK_COLUMNS = [
     ("", ["Партнёр"]),
     ("Работа с базой", ["Клиентов в работе", "Без касания 7 дней", "% с касанием", "Дней с фактом"]),
     ("Людей на этапе сейчас", ["Привлечение", "Прогрев", "Закрытие", "Этап не указан"]),
     (FIRST, ["План", "Факт", "Конверсия", "К прошлой"]),
     (REPEAT, ["План", "Факт", "Конверсия", "К прошлой"]),
-    *[(STEP_TITLES[k], ["План", "Факт", "Конверсия"]) for k in (KLU, PROF, LICENSE, BIG)],
+    *[(STEP_TITLES[k], ["План", "Факт", "Конверсия"]) for k in WEEK_STEPS],
     (f"{TOTAL}: продажи, шт", ["План", "Факт", "Выполнено", "К прошлой"]),
     ("Личные продажи, ₽", ["План", "Факт", "К прошлой"]),
     ("Продажи в сетке", ["План, шт", "Факт, шт", "План, ₽", "Факт, ₽", "К прошлой, ₽"]),
@@ -860,9 +861,9 @@ WEEK_COLUMNS = [
     ("Активность", ["Активность, %"]),
     ("Часы за 7 дней", ["Привлечение", "Прогрев", "Закрытие"]),
     ("Часы с 1-го числа", ["Привлечение", "Прогрев", "Закрытие"]),
-    ("Цели месяца, факт / цель", [t for k, t, _ in RESULT_CATS if k != "leads"]),
+    ("Цели месяца, факт / цель", [t for k, t, _ in RESULT_CATS if k not in ("leads", BIG)]),
 ]
-WEEK_MAIN_GROUPS = 13                    # группы после этой уведены вправо: активность, часы, цели месяца
+WEEK_MAIN_GROUPS = 12                    # группы после этой уведены вправо: активность, часы, цели месяца
 WEEK_HEAD = [c for _, cols in WEEK_COLUMNS for c in cols]
 WEEK_MAIN = sum(len(cols) for _, cols in WEEK_COLUMNS[:WEEK_MAIN_GROUPS])
 NO_PLAN = "нет"
@@ -904,7 +905,7 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
                             "p_first", "p_rep", "p_cnt", "p_sum", *PROCESSES, "none")}
     # конверсия сети считается по тем, кто сдал план: факт остальных её бы завысил
     planned = {"f": 0, "r": 0, "c": 0}
-    tot_steps = {t: [0, 0, 0] for t in STEP_TITLES.values()}        # план, факт, факт у сдавших план
+    tot_steps = {STEP_TITLES[k]: [0, 0, 0] for k in WEEK_STEPS}       # план, факт, факт у сдавших план
     rows = []
     for s in sorted(stats, key=lambda s: (s.name not in plans_by_partner, s.name.lower())):
         tab = tabs_by_name.get(s.name)
@@ -923,7 +924,7 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
         _, _, pc = sales_by_step(items, p_lines)
         by_step = {t: (p, n) for t, p, n in steps}
         step_cells = []
-        for t in STEP_TITLES.values():
+        for t in tot_steps:
             p, n = by_step.get(t, (0, 0))
             step_cells += [p if pl else NO_PLAN, n, percent(n, p)]
             tot_steps[t][0] += p
@@ -951,7 +952,7 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
             f"{h(s.results.get('leads', 0))} / {h(s.goals.get('leads', 0))}",
             s.activity, *[round(s.week.get(p, 0), 2) for p in PROCESSES],
             *[round(s.month.get(p, 0), 2) for p in PROCESSES],
-            *[f"{h(s.results.get(k, 0))} / {h(s.goals.get(k, 0))}" for k, _, _ in RESULT_CATS if k != "leads"],
+            *[f"{h(s.results.get(k, 0))} / {h(s.goals.get(k, 0))}" for k, _, _ in RESULT_CATS if k not in ("leads", BIG)],
         ])
         for k, v in (("active", len(s.active)), ("no_touch", len(s.no_touch)), ("f", f), ("pf", pf), ("r", r),
                      ("pr", pr), ("c", c), ("pc", pc), ("sum", c_sum), ("psum", pc_sum), *st.items()):

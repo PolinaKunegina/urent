@@ -405,7 +405,7 @@ async def _maybe_plan_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bo
         reply = ("Не нашёл автора в справочнике партнёров" + (f": {e(full_name)}" if full_name else "")
                  + ". Проверь ник и имя на листе «Партнёры».")
     else:
-        reply = ("Не нашёл в тексте цифр плана: первые касания, повторные или продажи. "
+        reply = ("Не нашёл в тексте цифр плана: первый контакт, повторное касание или продажи. "
                  "Надёжнее всего сдать план командой /plan.")
     await msg.reply_text(reply, parse_mode=ParseMode.HTML)
     return True

@@ -304,22 +304,22 @@ def test_month_block_parsed():
     wb = load_workbook(io.BytesIO(network_xlsx()))
     ws = wb["Петрова Анна"]
     assert ws.cell(row=1, column=9).value.startswith("Мой месяц")
-    assert [ws.cell(row=1, column=10 + k).value for k in range(7)] == [
-        "Первый контакт", "Повторное касание", "Трек КЛУ", "Профессия 95", "Лицензия 125", "Пакет 280 и выше",
-        "Выполнение общее плана"]
-    for k, v in enumerate([3, 10, 4, 5, 1, 2]):
+    assert [ws.cell(row=1, column=10 + k).value for k in range(6)] == [
+        "Первый контакт", "Повторное касание", "Трек КЛУ", "Профессия 95", "Лицензия 125",
+        "Выполнение общее плана"]                      # пакетов от 280 на новой вкладке нет
+    for k, v in enumerate([3, 10, 4, 5, 1]):
         ws.cell(row=2, column=10 + k, value=v)
-    for k, v in enumerate(["1 · 33%", "8 · 80%", "1 · 25%", 2, "0 · 0%", 0]):      # факт с конверсией и просто число
+    for k, v in enumerate(["1 · 33%", "8 · 80%", "1 · 25%", 2, "0 · 0%"]):      # факт с конверсией и просто число
         ws.cell(row=3, column=10 + k, value=v)
     buf = io.BytesIO()
     wb.save(buf)
     tab = next(t for t in parse_partner_tabs(buf.getvalue()) if t.name == "Петрова Анна")
-    assert tab.month_ok
-    assert tab.goals == {"leads": 3, "rep": 10, "c5000": 4, "c95": 5, "c125": 1, "c240": 2}
-    assert tab.results == {"leads": 1, "rep": 8, "c5000": 1, "c95": 2, "c125": 0, "c240": 0}
+    assert tab.month_ok and not tab.month_big
+    assert tab.goals == {"leads": 3, "rep": 10, "c5000": 4, "c95": 5, "c125": 1}
+    assert tab.results == {"leads": 1, "rep": 8, "c5000": 1, "c95": 2, "c125": 0}
     s = next(x for x in compute_network([tab], TODAY))
     assert ("🎯 Месяц (факт/цель): Первый контакт 1/3 (33%) · Повторное касание 8/10 (80%) · Трек КЛУ 1/4 (25%) · "
-            "Профессия 95 2/5 (40%) · Лицензия 125 0/1 (0%) · Пакет 280 и выше 0/2 (0%)"
+            "Профессия 95 2/5 (40%) · Лицензия 125 0/1 (0%)"
             in render_partner_status(s, TODAY))
     from bot.workbook import new_leads_in_month
     assert new_leads_in_month(tab, TODAY) == 5     # клиенты Анны с первым касанием в ноябре
@@ -421,6 +421,7 @@ def test_month_block_repaired_after_column_insert():
     wb.save(buf)
     tab = parse_partner_tabs(buf.getvalue())[0]
     assert tab.goals == {"leads": 3, "c95": 5, "c240": 2, "c5000": 4} and not tab.month_ok
+    assert tab.month_big                                   # на 280 стоит цель: колонка остаётся
     prot = [{"protectedRangeId": 1, "description": "bot:заголовки", "editors": {"users": ["bot@x"]},
              "range": {"startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 0, "endColumnIndex": 8}},
             {"protectedRangeId": 2, "description": "bot:факт-формулы",
@@ -445,6 +446,21 @@ def test_month_block_repaired_after_column_insert():
     buf = io.BytesIO()
     wb.save(buf)
     assert parse_partner_tabs(buf.getvalue())[0].month_ok
+    # та же вкладка без цели на 280: колонки пакетов в новом блоке нет
+    for col in range(9, 16):
+        ws.cell(1, col).value = None
+    for i, v in enumerate(["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95", "Партнёры 280", "Маленький продукт",
+                           "Выполнено"]):
+        ws.cell(1, 9 + i).value = v
+    for i, v in enumerate([3, 5, None, 4, None, None]):
+        ws.cell(2, 10 + i).value = v
+    buf = io.BytesIO()
+    wb.save(buf)
+    small = parse_partner_tabs(buf.getvalue())[0]
+    assert not small.month_big and not small.month_ok
+    heads = [v["userEnteredValue"].get("stringValue") for v in
+             month_repair_requests(small, 9, TODAY, ";", [], 39)[0]["updateCells"]["rows"][0]["values"]]
+    assert heads == ["Мой месяц: ноябрь", *[x for x in NEW_LABELS if x != "Пакет 280 и выше"]]
 
 
 def test_stage_matched_by_word_and_old_formulas_rewritten():

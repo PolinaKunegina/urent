@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 PLANS_TAB = "Планы на неделю"
 PLANS_HEAD = [
-    "Неделя (Сб-Пт)", "Партнёр", "План 1-х касаний", "План повторных",
+    "Неделя (Сб-Пт)", "Партнёр", f"{FIRST}, план", f"{REPEAT}, план",
     "План личных продаж", "Сумма личных, ₽",
     "План продаж в сетке", "Сумма сетки, ₽", "Обновлено",
 ]
@@ -258,7 +258,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             chat.id,
             f"<b>План на неделю ({week_label(ws, we)})</b>\n"
             f"Отчётный период: с субботы по пятницу.\n\n"
-            f"Шаг 1 из 4. Сколько <b>первых касаний с новыми лидами</b> ты планируешь на этой неделе?{hint}\n"
+            f"Шаг 1 из 4. <b>{FIRST}</b>: со сколькими новыми людьми планируешь первый контакт на этой неделе?{hint}\n"
             f"Напиши число (для выхода можно нажать /cancel).",
             parse_mode=ParseMode.HTML,
         )
@@ -277,7 +277,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             [InlineKeyboardButton("Отмена", callback_data="plan:cancel")],
         ])
         await update.effective_message.reply_text(
-            f"Шаг 2 из 4. Сколько <b>повторных касаний</b> планируешь на неделю?\n\n"
+            f"Шаг 2 из 4. <b>{REPEAT}</b>: сколько повторных касаний планируешь на неделю?\n\n"
             f"По датам «Следующий шаг» на твоей вкладке уже запланировано: <b>{auto}</b>.\n"
             f"Подтверди это число кнопкой или напиши своё.",
             parse_mode=ParseMode.HTML,

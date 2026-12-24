@@ -17,7 +17,6 @@ KLU, PROF, LICENSE, BIG = "c5000", "c95", "c125", "c240"
 STEP_TITLES = {KLU: "Трек КЛУ", PROF: "Профессия 95", LICENSE: "Лицензия 125", BIG: "Пакет 280 и выше"}
 SALE_STEPS = list(STEP_TITLES)
 STEP_PRICES = {KLU: 5000.0, PROF: 95000.0, LICENSE: 125000.0}
-LICENSE_FROM = 110_000      # в кассе оба продукта зовутся «Ментор»: 95 и 125 различаем по сумме
 
 
 def step_of(product: str, price: float | None = 0) -> str | None:
@@ -33,8 +32,8 @@ def step_of(product: str, price: float | None = 0) -> str | None:
         return PROF
     if re.search(r"старш\w* ментор|ведущ\w* ментор|пакет 280", n):
         return BIG
-    if re.search(r"\bментор|пакет партнера", n):
-        return LICENSE if (price or 0) >= LICENSE_FROM else PROF
+    if re.search(r"\bментор|пакет партнера", n):      # до профессии продавали только партнёрство: это лицензия
+        return LICENSE
     return None
 
 
@@ -45,11 +44,12 @@ def title_of(product: str, price: float | None = 0) -> str:
 
 
 def plan_products(visible: list[tuple[str, float]]) -> list[tuple[str, float]]:
-    """Список продуктов для /plan: сначала шаги воронки, потом остальное из справочника."""
+    """Список продуктов для /plan: сначала шаги воронки, потом остальное из справочника.
+    Пакеты от 280 партнёрам в план не предлагаем: их пока закрывают индивидуально."""
     klu = next((price for name, price in visible if step_of(name, price) == KLU and price), STEP_PRICES[KLU])
     steps = [(STEP_TITLES[KLU], klu), (STEP_TITLES[PROF], STEP_PRICES[PROF]),
              (STEP_TITLES[LICENSE], STEP_PRICES[LICENSE])]
-    return steps + [(n, p) for n, p in visible if step_of(n, p) not in (KLU, PROF, LICENSE)]
+    return steps + [(n, p) for n, p in visible if step_of(n, p) is None]
 
 
 def percent(fact: float, plan: float | None) -> str:

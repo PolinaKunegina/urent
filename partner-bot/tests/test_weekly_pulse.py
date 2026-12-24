@@ -370,7 +370,7 @@ def test_plans_all_reconciliation_and_next_week():
     tabs = {"Петрова Анна": tab_anna, "Орлов Пётр": tab_orlov}
     plan = {"partner": "Петрова Анна", "first_touches": 10, "repeat_touches": 5,
             "personal_sales": [{"product": "Книга ЛУ", "count": 7, "price": 5000, "total": 35000},
-                               {"product": "Пакет ментора", "count": 1, "price": 95000, "total": 95000}],
+                               {"product": "Профессия 95", "count": 1, "price": 95000, "total": 95000}],
             "personal_total": 130000, "network_sales": [], "network_total": 0}
     turn = {"Петрова Анна": TurnoverSummary(
         "Петрова Анна", personal_lines=[SaleLine("Трек КЛУ", 1, 5000, 5000)], personal_count=1, personal_total=5000)}
@@ -420,8 +420,9 @@ def test_funnel_names_and_steps():
     from bot.partner_tree import SaleLine
 
     assert title_of("Книга ЛУ", 5000) == title_of("«Игра в себя» с личным ментором", 5000) == "Трек КЛУ"
-    assert title_of("Ментор", 90000) == title_of("Пакет ментора", 95000) == "Профессия 95"
-    assert title_of("Ментор", 120000) == title_of("Лицензия 125", 125000) == "Лицензия 125"
+    # «Ментор» из кассы это лицензия при любой сумме; профессия считается только под своим именем
+    assert title_of("Ментор", 90000) == title_of("Пакет ментора", 95000) == title_of("Ментор", 120000) == "Лицензия 125"
+    assert title_of("Профессия 95", 95000) == title_of("Профессия", 0) == "Профессия 95"
     assert title_of("Пакет Старшего Ментора", 280000) == "Пакет Старшего Ментора"
     assert step_of("Пакет Ведущего Ментора", 650000) == "c240"
     for other in ("Оргвзнос", "Метапрофессия: Организационный взнос", "Подписка партнёра", "Женская баня",
@@ -429,7 +430,7 @@ def test_funnel_names_and_steps():
         assert step_of(other, 1500) is None, other
     names = [n for n, _ in plan_products([("Пакет ментора", 95000.0), ("Пакет Старшего Ментора", 280000.0),
                                           ("Книга ЛУ", 5000.0), ("Киноразбор", 3000.0)])]
-    assert names == ["Трек КЛУ", "Профессия 95", "Лицензия 125", "Пакет Старшего Ментора", "Киноразбор"]
+    assert names == ["Трек КЛУ", "Профессия 95", "Лицензия 125", "Киноразбор"]      # пакеты от 280 в план не предлагаем
 
     three = [{"product": "Книга ЛУ", "count": 3, "price": 5000}]
     assert sales_by_step(three, []) == ([("Трек КЛУ", 3, 0)], 3, 0)
@@ -470,14 +471,19 @@ def test_month_block_written_from_cash(tmp_path):
     store, sh = Store(str(tmp_path / "t.db")), FakeSheet()
     write_month(sh, store, "B", [tab], today, [head, [date(2026, 11, 30), "Петрова Анна", "Книга ЛУ", 5000, "вход"]])
     assert tab.results == {"leads": 1, "rep": 1, "c5000": 0, "c95": 0, "c125": 0, "c240": 0}
-    row = sh.data["'Петрова Анна'!J3:P3"]
-    assert row[0] == '=1&IF(N(J2)>0;" · "&ROUND(100*1/J2)&"%";"")' and row[-1].startswith("=0&IF(N(P2)>0;")
+    row = sh.data["'Петрова Анна'!J3:O3"]
+    assert row[0] == '=1&IF(N(J2)>0;" · "&ROUND(100*1/J2)&"%";"")' and row[-1].startswith("=0&IF(N(O2)>0;")
 
     write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 10), "Петрова Анна", "Ментор", 120000, "пакет"],
                                                [date(2026, 12, 11), "Петрова Анна", "Оргвзнос", 1500, "оргвзнос"]])
-    assert tab.results["c125"] == 1 and sh.data["'Петрова Анна'!J3:P3"][-1].startswith("=1&IF(")
+    assert tab.results["c125"] == 1 and sh.data["'Петрова Анна'!J3:O3"][-1].startswith("=1&IF(")
+    assert "'Петрова Анна'!P1" not in sh.data
+    # первая продажа пакета от 280: бот ставит подпись справа, по ней блок соберётся с новой колонкой
+    write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 12), "Петрова Анна", "Пакет Старшего Ментора",
+                                                      280000, "пакет"]])
+    assert sh.data["'Петрова Анна'!P1"] == ["Пакет 280 и выше"]
     write_month(sh, store, "B", [tab], today, [])          # касса не прочиталась: продажи остаются прежними
-    assert tab.results["c125"] == 1
+    assert tab.results["c240"] == 1
     tab.month_ok, sh.data = False, None                    # блок под старыми подписями: не пишем мимо колонок
     write_month(sh, store, "B", [tab], today, [head])
     assert sh.data is None
@@ -551,10 +557,10 @@ def test_split_rich_keeps_links_under_telegram_limits():
 
 def test_week_sheet_rows_plan_fact_and_arrows():
     """Лист «Итоги недели, новый»: люди на этапах, план и факт, стрелка к тем же дням прошлой недели."""
-    from bot.partner_tree import NO_PLAN, WEEK_HEAD, WEEK_MAIN, stage_counts, trend, week_sheet_rows
+    from bot.partner_tree import NO_PLAN, WEEK_COLUMNS, WEEK_HEAD, WEEK_MAIN, stage_counts, trend, week_sheet_rows
     from bot.workbook import SERVICE_TABS, WEEK_TAB
 
-    assert WEEK_TAB in SERVICE_TABS and len(WEEK_HEAD) == 54 and WEEK_HEAD[WEEK_MAIN] == "Активность, %"
+    assert WEEK_TAB in SERVICE_TABS and len(WEEK_HEAD) == 50 and WEEK_HEAD[WEEK_MAIN] == "Активность, %"
     assert (trend(3, 1), trend(1, 3), trend(2, 2), trend(0, 0)) == ("▲ 2", "▼ 2", "=", "")
     assert trend(0, 15000, rub=True) == "▼ 15 000"
 
@@ -595,16 +601,17 @@ def test_week_sheet_rows_plan_fact_and_arrows():
     assert anna[9:13] == [10, 1, "10%", "▼ 1"]           # первый контакт: было 2 за Сб-Вт прошлой недели
     assert anna[13:17] == [5, 1, "20%", "▲ 1"]           # повторное касание
     assert anna[17:20] == [7, 1, "14%"]                  # Трек КЛУ (в кассе и в плане «Книга ЛУ»)
-    assert anna[20:29] == [0, 0, ""] * 3                 # остальных продуктов нет ни в плане, ни в кассе
-    assert anna[29:33] == [7, 1, "14%", "▼ 1"]           # общий план, шт: оргвзнос не в штуках
-    assert anna[33:36] == [35000, 5000, "▼ 5 000"]
-    assert anna[36:41] == [0, 1, 0, 95000, "▲ 95 000"]   # сетка: продажа Орлова
-    assert orlov[9] == NO_PLAN and orlov[29] == NO_PLAN and orlov[36:41] == [""] * 5
-    assert orlov[20:23] == [NO_PLAN, 1, ""]              # Профессия 95 без плана: конверсии нет
-    assert orlov[30:33] == [1, "", "▲ 1"]
+    assert anna[20:26] == [0, 0, ""] * 2                 # профессии и лицензии нет ни в плане, ни в кассе
+    assert anna[26:30] == [7, 1, "14%", "▼ 1"]           # общий план, шт: оргвзнос не в штуках
+    assert anna[30:33] == [35000, 5000, "▼ 5 000"]
+    assert anna[33:38] == [0, 1, 0, 95000, "▲ 95 000"]   # сетка: продажа Орлова
+    assert orlov[9] == NO_PLAN and orlov[26] == NO_PLAN and orlov[33:38] == [""] * 5
+    assert orlov[23:26] == [NO_PLAN, 1, ""]              # «Пакет ментора» это лицензия; без плана конверсии нет
+    assert orlov[27:30] == [1, "", "▲ 1"]
+    assert "Пакет 280 и выше" not in WEEK_HEAD and not any("280" in g for g, _ in WEEK_COLUMNS)
     assert net[0] == "Вся сеть, партнёров: 2" and net[1:4] == [4, 2, 50]
-    assert net[9:13] == [10, 1, "10%", "▼ 1"] and net[33:36] == [35000, 100000, "▲ 90 000"]
-    assert net[29:33] == [7, 2, "14%", "="]              # процент сети по сдавшим план: продажа Орлова его не поднимает
+    assert net[9:13] == [10, 1, "10%", "▼ 1"] and net[30:33] == [35000, 100000, "▲ 90 000"]
+    assert net[26:30] == [7, 2, "14%", "="]              # процент сети по сдавшим план: продажа Орлова его не поднимает
     assert not any("—" in str(x) for r in rows for x in r)
 
 
@@ -644,9 +651,9 @@ def test_week_sheet_format_and_write(monkeypatch):
 
     monkeypatch.setattr(setup_sheet, "Sheet", FakeSheet)
     setup_sheet.write_week_sheet(None, "sid", "Итоги недели, новый", ["неделя", "пояснение"], WEEK_COLUMNS,
-                                 [["Вся сеть"] + [""] * 53], WEEK_MAIN, after="Итоги недели")
-    assert calls[0] == ("add", "Итоги недели, новый", 2, 54)          # встаёт сразу за старым листом
-    assert calls[2] == ("clear", "'Итоги недели, новый'!A1:BB400")    # чистит только свой лист
+                                 [["Вся сеть"] + [""] * 49], WEEK_MAIN, after="Итоги недели")
+    assert calls[0] == ("add", "Итоги недели, новый", 2, 50)          # встаёт сразу за старым листом
+    assert calls[2] == ("clear", "'Итоги недели, новый'!A1:AX400")    # чистит только свой лист
     put = calls[3]
     assert put[1] == "'Итоги недели, новый'!A1" and put[3] is True
     assert put[2][0] == ["неделя", "пояснение"] and put[2][2] == WEEK_HEAD

@@ -845,12 +845,13 @@ def month_repair_requests(tab, gid: int, today: date, sep: str, protected: list[
                           width: int) -> list[dict]:
     """Собирает «Мой месяц» обратно, если в блок попала чужая колонка: подписи, цели и результаты
     встают подряд от подписи блока, лишние ячейки справа очищаются, шапка защищается заново."""
-    from .workbook import RESULT_CATS, header_protection_ranges
+    from .workbook import header_protection_ranges, month_cats
     c0 = tab.month_col
-    n = len(RESULT_CATS)
-    vals = month_block_values(today, sep, tab.goals, tab.results, c0)
+    big = tab.month_big
+    n = len(month_cats(big))
+    vals = month_block_values(today, sep, tab.goals, tab.results, c0, big)
     reqs = [_text_row(gid, r, c0, row) for r, row in enumerate(vals)]
-    reqs += month_block_requests(gid)
+    reqs += month_block_requests(gid, big)
     extra0, extra1 = c0 + n + 2, max(tab.month_end, c0 + n + 2)
     if extra1 > extra0:              # хвост старого блока справа — пустой и без заливки
         reqs.append({"updateCells": {"range": {"sheetId": gid, "startRowIndex": 0, "endRowIndex": 3,
@@ -870,7 +871,7 @@ def month_repair_requests(tab, gid: int, today: date, sep: str, protected: list[
     if editors:
         reqs += [{"addProtectedRange": {"protectedRange": {
             "range": part, "description": "bot:заголовки", "warningOnly": False, "editors": editors}}}
-            for part in header_protection_ranges(gid, width)]
+            for part in header_protection_ranges(gid, width, big)]
     return reqs
 
 
