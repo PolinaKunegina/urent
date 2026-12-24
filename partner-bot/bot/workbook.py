@@ -212,7 +212,7 @@ def _num(v) -> float | None:
 
 def _result_num(v) -> float | None:
     """Факт из строки результатов: «8 · 80%» это 8."""
-    m = re.match(r"\s*(\d+(?:[.,]\d+)?)\s*(?:·|$)", str(v if v is not None else ""))
+    m = re.match(r"\s*(\d+(?:[.,]\d+)?)\s*(?:·|\(|$)", str(v if v is not None else ""))
     return _num(m.group(1)) if m else None
 
 
@@ -460,18 +460,26 @@ def header_protection_ranges(sheet_id: int, width: int, big: bool = False) -> li
              "startColumnIndex": 0, "endColumnIndex": width}]
 
 
-def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";", big: bool = False) -> list[str]:
+def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";", big: bool = False,
+                     whole: dict | None = None) -> list[str]:
     """Строка результатов: «8 · 80%», факт и конверсия шага. Без цели только факт.
+
+    results: факт за недели, на которые сдан план, чтобы цель и факт были за один период.
+    whole: факт за весь месяц; если он другой, идёт в скобках: «14 · 70% (за месяц 27)».
 
     Процент считает сама таблица: вписали цель, и он сразу на месте. Последняя ячейка это выполнение
     общего плана: продажи к цели по продажам, касания в него не входят."""
-    def cell(fact, col: int) -> str:
+    def cell(fact, col: int, month=None) -> str:
         goal = f"{col_letter(col)}2"
         fact = int(fact or 0)
-        return fx(f'={fact}&IF(N({goal})>0," · "&ROUND(100*{fact}/{goal})&"%","")', sep)
+        tail = f'&" (за месяц {int(month)})"' if month is not None and int(month) != fact else ""
+        return fx(f'={fact}&IF(N({goal})>0," · "&ROUND(100*{fact}/{goal})&"%",""){tail}', sep)
     cats = month_cats(big)
-    return [*[cell(results.get(k, 0), c0 + 1 + i) for i, (k, _, _) in enumerate(cats)],
-            cell(sum(int(results.get(k, 0) or 0) for k, _, rx in cats if rx), c0 + 1 + len(cats))]
+    sale = [k for k, _, rx in cats if rx]
+    total = lambda d: sum(int(d.get(k, 0) or 0) for k in sale)
+    w = whole or {}
+    return [*[cell(results.get(k, 0), c0 + 1 + i, w.get(k)) for i, (k, _, _) in enumerate(cats)],
+            cell(total(results), c0 + 1 + len(cats), total(w) if all(k in w for k in sale) else None)]
 
 
 def month_block_values(today: date, sep: str = ";", goals: dict | None = None, results: dict | None = None,

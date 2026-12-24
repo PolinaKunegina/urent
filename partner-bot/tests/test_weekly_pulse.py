@@ -483,14 +483,23 @@ def test_month_block_written_from_cash(tmp_path):
                                                       280000, "пакет"]])
     assert sh.data["'Петрова Анна'!P1"] == ["Пакет 280 и выше"]
     # цель месяца складывается из планов недель этого месяца; план ноябрьской недели в декабрь не идёт
-    for ws, first in (("2026-12-12", 4), ("2026-12-19", 6), ("2026-11-28", 50)):
-        store.save_weekly_plan({"week_start": ws, "week_end": ws, "partner": "Петрова Анна", "first_touches": first,
+    for ws, we, first in (("2026-12-05", "2026-12-11", 4), ("2026-12-19", "2026-12-25", 6),
+                          ("2026-11-28", "2026-12-04", 50)):
+        store.save_weekly_plan({"week_start": ws, "week_end": we, "partner": "Петрова Анна", "first_touches": first,
                                 "repeat_touches": 5, "personal_sales": [
                                     {"product": "Книга ЛУ", "count": 2, "price": 5000, "total": 10000},
                                     {"product": "Киноразбор", "count": 1, "price": 3000, "total": 3000}]})
-    write_month(sh, store, "B", [tab], today, [head])
+    cash = [head, [date(2026, 12, 8), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
+            [date(2026, 12, 15), "Петрова Анна", "Книга ЛУ", 5000, "вход"]]       # 15.12: неделя без плана
+    write_month(sh, store, "B", [tab], today, cash)
     assert sh.data["'Петрова Анна'!J2:N2"] == [10, 10, 4, "", ""] and tab.goals == {"leads": 10, "rep": 10, "c5000": 4}
-    write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 12), "Петрова Анна", "Пакет Старшего Ментора",
+    # факт только за недели с планом: первое касание 02.12 было до них, повторное 09.12 и оплата 08.12 внутри
+    row = sh.data["'Петрова Анна'!J3:O3"]
+    assert row[0] == '=0&IF(N(J2)>0;" · "&ROUND(100*0/J2)&"%";"")&" (за месяц 1)"'
+    assert row[1] == '=1&IF(N(K2)>0;" · "&ROUND(100*1/K2)&"%";"")'               # совпало с месяцем: без скобок
+    assert row[2].startswith("=1&IF(N(L2)>0;") and row[2].endswith('&" (за месяц 2)"')
+    assert row[-1].endswith('&" (за месяц 2)"') and tab.results["c5000"] == 1 and tab.results["leads"] == 0
+    write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 8), "Петрова Анна", "Пакет Старшего Ментора",
                                                       280000, "пакет"]])
     write_month(sh, store, "B", [tab], today, [])          # касса не прочиталась: продажи остаются прежними
     assert tab.results["c240"] == 1

@@ -309,7 +309,7 @@ def test_month_block_parsed():
         "Выполнение общее плана"]                      # пакетов от 280 на новой вкладке нет
     for k, v in enumerate([3, 10, 4, 5, 1]):
         ws.cell(row=2, column=10 + k, value=v)
-    for k, v in enumerate(["1 · 33%", "8 · 80%", "1 · 25%", 2, "0 · 0%"]):      # факт с конверсией и просто число
+    for k, v in enumerate(["1 · 33% (за месяц 4)", "8 · 80%", "1 (за месяц 3)", 2, "0 · 0%"]):      # факт с конверсией и просто число
         ws.cell(row=3, column=10 + k, value=v)
     buf = io.BytesIO()
     wb.save(buf)

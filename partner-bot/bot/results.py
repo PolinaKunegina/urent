@@ -72,6 +72,28 @@ def cash_counts(money_items: list[list], tabs: list[PartnerTab], today: date) ->
     return out
 
 
+def planned_fact(tab: PartnerTab, plans: list[dict], today: date, money_items: list[list] | None) -> dict[str, int]:
+    """Факт только за недели, на которые партнёр сдал план (по сегодня): тот же период, что у цели.
+    Продажи считаются, когда касса прочитана; иначе ключей продаж в ответе нет."""
+    from .partner_tree import _aggregate_sales, count_touches
+    out = {"leads": 0, "rep": 0}
+    if money_items:
+        out.update({k: 0 for k in SALE_CATS})
+    for p in plans:
+        a, b = date.fromisoformat(p["week_start"]), min(date.fromisoformat(p["week_end"]), today)
+        if a > b:
+            continue
+        first, rep = count_touches(tab, a, b)
+        out["leads"] += first
+        out["rep"] += rep
+        if money_items:
+            for ln in _aggregate_sales(money_items[1:], {tab.name.lower()}, a, b)[0]:
+                step = step_of(ln.product, ln.unit_price)
+                if step:
+                    out[step] += ln.count
+    return out
+
+
 def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: date,
                 money_items: list[list] | None = None) -> None:
     """Переносит счётчики в блок «Мой месяц»; в новом месяце архивирует и очищает цели.
@@ -98,6 +120,7 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
     for p in store.month_plans(month):
         by_tab.setdefault(p["partner"], []).append(p)
     data = []
+    shown: dict[str, dict] = {}
     sep = sheet.sep()
     for t in tabs:
         if t.month_col is None or not t.month_ok:     # блок ещё не собран под новые подписи: это сделает sync
@@ -105,6 +128,13 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
         c0 = t.month_col
         n = len(month_cats(t.month_big))
         goals = month_goals(by_tab[t.name]) if t.name in by_tab else None
+        whole = {k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}
+        shown[t.name] = fact = whole
+        if goals is not None:        # цель и факт за один период: только недели с планом
+            fact = {**whole, **planned_fact(t, by_tab[t.name], today, money_items)}
+            if not money_items and money_items is not None:      # касса не прочиталась: продажи прежние
+                whole = {k: v for k, v in whole.items() if k not in SALE_CATS}
+            shown[t.name] = fact
         if goals is not None:        # плана недели в этом месяце ещё нет: прежние цифры цели не трогаем
             data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
                          "values": [[goals.get(k) or "" for k, _, _ in month_cats(t.month_big)]]})
@@ -115,8 +145,7 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
         data.append({"range": f"'{t.name}'!{col_letter(c0)}1",
                      "values": [[f"Мой месяц: {MONTHS_NOM[today.month - 1]}"]]})
         data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + n)}3",
-                     "values": [month_result_row({k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}, c0, sep,
-                                                 t.month_big)]})
+                     "values": [month_result_row(fact, c0, sep, t.month_big, whole if goals is not None else None)]})
         if rollover and goals is None:
             data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
                          "values": [[""] * n]})
@@ -126,6 +155,6 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
         r.raise_for_status()
     store.set_setting(f"goals_month:{book}", month)
     for t in tabs:                   # чтобы отчёты сразу видели свежие цифры
-        t.results = {k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}
+        t.results = shown.get(t.name) or {k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}
         if rollover:
             t.goals = {}
