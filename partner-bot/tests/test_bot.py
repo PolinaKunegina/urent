@@ -173,7 +173,7 @@ def test_layout_and_formulas():
     assert "=$AA5=TODAY()+1" in reqs and "DATE_IS_VALID" in reqs and "=$AA5>TODAY()" in reqs
     assert 'AND($G5<>\\"\\";$H5=\\"\\")' in reqs and '"Прогрев"' in reqs
     assert '"note": "Не обязательно.' in reqs
-    assert reqs.count("addProtectedRange") == 8   # шапка кусками вокруг целей + даты, №, %, факт-формулы
+    assert reqs.count("addProtectedRange") == 5   # шапка целиком + даты, №, %, факт-формулы
     assert "userEnteredFormat(" not in reqs.replace("userEnteredFormat(textFormat,", "")
 
 
@@ -439,10 +439,14 @@ def test_month_block_repaired_after_column_insert():
     assert not any("range" in r["updateCells"] for r in reqs if "updateCells" in r)
     text = json.dumps(reqs)
     assert '"protectedRangeId": 1' in text and '"protectedRangeId": 2' not in text
-    assert text.count("addProtectedRange") == 4
+    assert text.count("addProtectedRange") == 1            # шапка защищена целиком: цель пишет бот
     # собранный блок читается как правильный
     for i, v in enumerate(["Мой месяц: ноябрь", *NEW_LABELS]):
         ws.cell(1, 9 + i).value = v
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert not parse_partner_tabs(buf.getvalue())[0].month_ok       # строка цели ещё со старой подписью
+    ws.cell(2, 9).value = "Цель (из планов недели)"
     buf = io.BytesIO()
     wb.save(buf)
     assert parse_partner_tabs(buf.getvalue())[0].month_ok

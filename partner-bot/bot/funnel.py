@@ -52,6 +52,19 @@ def plan_products(visible: list[tuple[str, float]]) -> list[tuple[str, float]]:
     return steps + [(n, p) for n, p in visible if step_of(n, p) is None]
 
 
+def month_goals(plans: list[dict]) -> dict[str, int]:
+    """Цель месяца из недельных планов партнёра: шаг → сумма по неделям. План недели главный,
+    цель месяца из него складывается, поэтому расходиться им негде."""
+    out = {"leads": 0, "rep": 0}
+    for p in plans:
+        out["leads"] += int(p.get("first_touches") or 0)
+        out["rep"] += int(p.get("repeat_touches") or 0)
+        for step, _, n in _planned(p.get("personal_sales")):
+            if step:
+                out[step] = out.get(step, 0) + n
+    return out
+
+
 def percent(fact: float, plan: float | None) -> str:
     """«80%»; пусто, когда плана нет: делить не на что."""
     return f"{round(100 * fact / plan)}%" if plan else ""

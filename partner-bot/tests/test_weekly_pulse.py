@@ -482,6 +482,16 @@ def test_month_block_written_from_cash(tmp_path):
     write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 12), "Петрова Анна", "Пакет Старшего Ментора",
                                                       280000, "пакет"]])
     assert sh.data["'Петрова Анна'!P1"] == ["Пакет 280 и выше"]
+    # цель месяца складывается из планов недель этого месяца; план ноябрьской недели в декабрь не идёт
+    for ws, first in (("2026-12-12", 4), ("2026-12-19", 6), ("2026-11-28", 50)):
+        store.save_weekly_plan({"week_start": ws, "week_end": ws, "partner": "Петрова Анна", "first_touches": first,
+                                "repeat_touches": 5, "personal_sales": [
+                                    {"product": "Книга ЛУ", "count": 2, "price": 5000, "total": 10000},
+                                    {"product": "Киноразбор", "count": 1, "price": 3000, "total": 3000}]})
+    write_month(sh, store, "B", [tab], today, [head])
+    assert sh.data["'Петрова Анна'!J2:N2"] == [10, 10, 4, "", ""] and tab.goals == {"leads": 10, "rep": 10, "c5000": 4}
+    write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 12), "Петрова Анна", "Пакет Старшего Ментора",
+                                                      280000, "пакет"]])
     write_month(sh, store, "B", [tab], today, [])          # касса не прочиталась: продажи остаются прежними
     assert tab.results["c240"] == 1
     tab.month_ok, sh.data = False, None                    # блок под старыми подписями: не пишем мимо колонок

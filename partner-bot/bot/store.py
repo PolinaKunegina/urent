@@ -208,6 +208,10 @@ class Store:
         ).fetchone()
         return self._row_to_plan(row) if row else None
 
+    def month_plans(self, month: str) -> list[dict]:
+        """Планы недель, которые начались в этом месяце (month: «2026-12»)."""
+        return [p for p in self.get_weekly_plans() if str(p["week_start"]).startswith(month)]
+
     def get_weekly_plans(self, week_start: str | None = None) -> list[dict]:
         q = ("SELECT week_start, week_end, partner, first_touches, repeat_touches, "
              "personal_sales_json, personal_total, network_sales_json, network_total, updated_at, source "

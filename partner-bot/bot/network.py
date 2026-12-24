@@ -267,7 +267,7 @@ def render_partner_status(s: PartnerStats, today: date, tab_url: str = "") -> st
         out.append("➡️ Касания завтра: " + ", ".join(e(l.name) for l in s.touch_tomorrow))
     ml = month_line(s.goals, s.results)
     out.append(f"🎯 Месяц (факт/цель): {ml}" if any(s.goals.values())
-               else "🎯 Цели на этот месяц не заполнены — впиши их вверху своей вкладки, блок «Мой месяц»")
+               else "🎯 Цели на месяц пока нет: она сложится сама из планов недель, сдай план командой /plan")
     out.append("⏱ Факт за сегодня: " + (_hours_line(s.today_fact) + " ч" if s.today_fact
                                        else "пока ноль — впиши минуты и этап у сегодняшних касаний"))
     out.append("📝 План на завтра: " + (_hours_line(s.tomorrow_plan) + " ч" if s.tomorrow_plan else "не заполнен"))
