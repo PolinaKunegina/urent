@@ -207,7 +207,7 @@ def test_compact_morning_report_no_client_name_wall():
     assert 'Сдали, 1: <a href="https://x/orlov">Орлов П.</a>' in text
     assert "Из цели месяца, 1: Новикова Д." in text and "Не сдали, 1: Петрова А." in text
     assert "👥 <b>Вчера работали, 1 из 3</b>" in text and "оплат 1, 95 000 ₽, первых контактов 1" in text
-    assert "Без действий, 2: Петрова А., Новикова Д.*" in text and "* вкладка пустая" in text
+    assert "Без действий, 2: Петрова А., ○ Новикова Д." in text and "○ вкладка пустая" in text
     assert "⏳ Просрочен шаг у <b>30</b> клиентов из 32: Петрова А. 30" in text
     assert "Отодвинуты дальше 14 дней, 1: Петрова А. 1" in text
     assert text.endswith('🔗 <a href="https://sheet">Воронка</a> · <a href="https://x/money">Деньги</a>')

@@ -536,7 +536,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         if fy or ry or t_y.personal_count:
             worked.append((s, fy, ry, t_y))
         else:
-            silent.append(_who(s, tab_urls, short=True) + ("" if s.active or s.closed else "*"))
+            silent.append(("" if s.active or s.closed else "○ ") + _who(s, tab_urls, short=True))
         pl = plans.get(s.name)
         if not pl:
             continue
@@ -597,8 +597,8 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         out.append(f"  {_who(s, tab_urls, short=True)}: " + ", ".join(parts))
     if silent:
         out.append(f"Без действий, {len(silent)}: {', '.join(silent)}")
-        if any(x.endswith("*") for x in silent):
-            out.append("* вкладка пустая")
+        if any(x.startswith("○") for x in silent):
+            out.append("○ вкладка пустая")
 
     active_tot = sum(len(s.active) for s in stats)
     no_touch_tot = sum(len(s.no_touch) for s in stats)
