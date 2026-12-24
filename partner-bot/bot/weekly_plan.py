@@ -239,6 +239,7 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
 
         ctx.user_data["plan_state"] = {
             "partner": info["partner"],
+            "tab_url": info.get("tab_url") or "",
             "week_start": ws.isoformat(),
             "week_end": we.isoformat(),
             "products": info.get("products") or DEFAULT_PRODUCTS,
@@ -449,7 +450,10 @@ def build_plan_handler(load_ctx_fn, save_sheet_fn) -> ConversationHandler:
             final_text = render_plan_message(plan, has_network=bool(st["downline"]))
             await ctx.bot.send_message(
                 update.effective_chat.id,
-                "План сохранён и добавлен на лист «Планы на неделю». Ниже готовое сообщение, которое можно сразу переслать в чат «План/факт».",
+                "План сохранён и добавлен на лист «Планы на неделю». Ниже готовое сообщение, которое можно сразу "
+                "переслать в чат «План/факт»."
+                + (f'\n\n<a href="{html.escape(st["tab_url"])}">Открыть свою вкладку</a>' if st.get("tab_url") else ""),
+                parse_mode=ParseMode.HTML, disable_web_page_preview=True,
             )
             await ctx.bot.send_message(update.effective_chat.id, final_text, parse_mode=ParseMode.HTML)
             ctx.user_data.pop("plan_state", None)

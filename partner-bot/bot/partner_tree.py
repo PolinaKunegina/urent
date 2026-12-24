@@ -321,18 +321,27 @@ def _plan_vs_fact(fact: int | float, planned: int | float | None, rub: bool = Fa
 
 def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
                          turnover: TurnoverSummary | None = None,
-                         sheet_id: str = "", gid: int | None = None, tab_url: str = "") -> str:
-    """Ежедневный отчёт партнёру в личку (готов к пересылке в чат «План/факт» + кликабельные ссылки)."""
+                         sheet_id: str = "", gid: int | None = None, tab_url: str = "",
+                         plan: dict | None = None, week_lines: list | None = None) -> str:
+    """Ежедневный отчёт партнёру в личку (готов к пересылке в чат «План/факт» + кликабельные ссылки).
+    plan и week_lines (продажи недели из кассы): рядом с фактом недели встаёт план и конверсия шага."""
     w_start, w_end = sat_fri_week(today)
     first_d, rep_d = count_touches(tab, today, today) if tab else (0, 0)
     first_w, rep_w = count_touches(tab, w_start, today) if tab else (0, 0)
+
+    def week(fact: int, planned) -> str:
+        """«14 из 20, 70%»; без плана только факт."""
+        if planned is None:
+            return str(fact)
+        pc = percent(fact, planned)
+        return f"{fact} из {int(planned)}" + (f", {pc}" if pc else "")
 
     out = [
         f"<b>Итоги дня · {today:%d.%m} ({_e(s.name)})</b>",
         f"Неделя: {week_label(w_start, w_end)}",
         "",
-        f"1. {FIRST}: <b>{first_d}</b> (за неделю: {first_w})",
-        f"2. {REPEAT}: <b>{rep_d}</b> (за неделю: {rep_w})",
+        f"1. {FIRST}: <b>{first_d}</b> (за неделю: {week(first_w, plan.get('first_touches') if plan else None)})",
+        f"2. {REPEAT}: <b>{rep_d}</b> (за неделю: {week(rep_w, plan.get('repeat_touches') if plan else None)})",
     ]
     if turnover and turnover.personal_lines:
         out.append(f"3. Личные продажи за сегодня: <b>{turnover.personal_count} шт на {fmt_rub(turnover.personal_total)}</b>")
@@ -346,6 +355,14 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
             out += _format_sales_lines(turnover.network_lines)
         else:
             out.append("4. Продажи в сетке за сегодня: 0")
+
+    steps, plan_cnt, fact_cnt = sales_by_step(plan.get("personal_sales") if plan else None, week_lines or [])
+    if plan_cnt:                                  # продажи недели к плану: конверсия по продукту и общий план
+        out += ["", "<b>План недели по продажам:</b>"]
+        out += [f"  - {_e(t)}: {week(f, p)}" if p else f"  - {_e(t)}: {f} (в плане не было)" for t, p, f in steps]
+        out.append(f"  {TOTAL}: <b>{percent(fact_cnt, plan_cnt)}</b> ({fact_cnt} из {plan_cnt} продаж)")
+    elif plan is None:
+        out += ["", "Плана на эту неделю нет: сдай его командой /plan, и здесь появится конверсия по каждому шагу."]
 
     if s.today_fact and sum(s.today_fact.values()) > 0:
         out.append(f"Время за сегодня: {_hours_line(s.today_fact)} ч")

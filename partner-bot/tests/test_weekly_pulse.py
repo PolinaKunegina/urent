@@ -117,6 +117,15 @@ def test_turnover_and_reports():
     st_anna = compute_partner(tab_anna, date(2026, 12, 15))
     daily = render_partner_daily(st_anna, tab_anna, date(2026, 12, 15), t_anna, "SID", 77, "https://tab")
     assert "Сб 12.12 - Пт 18.12" in daily
+    assert "сдай его командой /plan" in daily       # плана недели нет: конверсию считать не от чего
+    with_plan = render_partner_daily(
+        st_anna, tab_anna, date(2026, 12, 15), t_anna, plan={
+            "first_touches": 4, "repeat_touches": 0,
+            "personal_sales": [{"product": "Книга ЛУ", "count": 4, "price": 5000, "total": 20000}]},
+        week_lines=t_anna.personal_lines)
+    assert "1. Первый контакт: <b>0</b> (за неделю: 1 из 4, 25%)" in with_plan
+    assert "2. Повторное касание: <b>0</b> (за неделю: 0 из 0)" in with_plan
+    assert "  - Трек КЛУ: 2 из 4, 50%" in with_plan and "Выполнение общее плана: <b>50%</b> (2 из 4 продаж)" in with_plan
     assert "Время за сегодня" not in daily          # 0 часов — не показываем новичкам
     assert "range=E5" in daily                      # кликабельная ссылка на ячейку
     assert "Сидоров Иван" in daily                  # подсказка про оплату в кассе

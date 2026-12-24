@@ -747,7 +747,7 @@ def _week_plans(ctx, net, start, money_items) -> dict:
 
 
 async def _plan_context(ctx, username: str) -> dict | None:
-    net = await _network(ctx, with_gids=False)
+    net = await _network(ctx)                # с gid вкладок: после сохранения плана даём ссылку на свою вкладку
     partner = net.directory.by_username(username or "")
     if partner is None:
         return None
@@ -756,6 +756,7 @@ async def _plan_context(ctx, username: str) -> dict | None:
     visible = [(p.name, float(p.price or 0)) for p in products if getattr(p, "visible", True)]
     return {
         "partner": partner.name,
+        "tab_url": net.tab_url(partner.name),
         "today": net.today,
         "tab": tab,
         "products": plan_products(visible or DEFAULT_PRODUCTS),
@@ -872,7 +873,10 @@ async def cmd_mine(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     sid, gid, tab = net.tab_ref(partner.name)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     turnover = compute_turnover(partner.name, net.today, net.today, money_items, tree, unmatched)
-    text = render_partner_daily(stats, tab, net.today, turnover, sid, gid, net.tab_url(partner.name))
+    w_start, w_end = sat_fri_week(net.today)
+    text = render_partner_daily(stats, tab, net.today, turnover, sid, gid, net.tab_url(partner.name),
+                                plan=_week_plans(ctx, net, w_start, money_items).get(partner.name),
+                                week_lines=compute_turnover(partner.name, w_start, net.today, money_items).personal_lines)
     prev_s, prev_e = prev_sat_fri_week(net.today)
     markup = InlineKeyboardMarkup([
         [InlineKeyboardButton("Составить план на неделю (/plan)", callback_data="plan:start")],
@@ -1506,6 +1510,8 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             lines_by_tab = {t.name: evening_lines(t, evs, net.today) for b in net.books for t in b.tabs}
         except Exception:
             log.exception("Мероприятия: не удалось собрать вечерние строки")
+    w_start, _ = sat_fri_week(net.today)
+    week_plans_now = _week_plans(ctx, net, w_start, money_items)
     for s in net.stats:
         extra = lines_by_tab.get(s.name) or []
         p = next((x for x in directory.partners if x.name == s.name), None)
@@ -1514,7 +1520,9 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             continue  # партнёр не нажал Start — написать первым бот не может
         sid, gid, tab = net.tab_ref(s.name)
         turnover = compute_turnover(s.name, net.today, net.today, money_items, tree, unmatched)
-        body = render_partner_daily(s, tab, net.today, turnover, sid, gid, net.tab_url(s.name))
+        body = render_partner_daily(s, tab, net.today, turnover, sid, gid, net.tab_url(s.name),
+                                    plan=week_plans_now.get(s.name),
+                                    week_lines=compute_turnover(s.name, w_start, net.today, money_items).personal_lines)
         try:
             await _send(ctx, found[0], "\n".join([body, *extra]))
         except Exception:
