@@ -460,14 +460,15 @@ def render_friday_reminder(name: str, start: date, end: date, tab_url: str = "")
 
 
 def _arrow(cur: float, prev: float) -> str:
-    """« ▲», « ▼» или « =» к прошлой неделе; пусто, когда сравнивать нечего (ноль и ноль)."""
+    """« 📈», « 📉» или « =» к прошлой неделе; пусто, когда сравнивать нечего (ноль и ноль).
+    В сообщениях бота цвет текста задать нельзя, поэтому стрелка цветным значком."""
     if not cur and not prev:
         return ""
-    return " ▲" if cur > prev else " ▼" if cur < prev else " ="
+    return " 📈" if cur > prev else " 📉" if cur < prev else " ="
 
 
 def _was(cur: float, prev: float, rub: bool = False) -> str:
-    """Стрелка и прошлое значение для строк итога: « ▲ было 13»."""
+    """Стрелка и прошлое значение для строк итога: « 📈 было 13»."""
     if not cur and not prev:
         return ""
     if cur == prev:
@@ -563,17 +564,17 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
 
     c_y, c_w, c_p = cash_summary(money_items, y, y), cash_summary(money_items, w_start, y), \
         cash_summary(money_items, p_start, p_y)
-    out = [f"<b>Сводка за {y:%d.%m}</b> · {week_label(w_start, w_end)}, день {(y - w_start).days + 1} из 7", "",
-           f"Касса вчера: <b>{fmt_rub(c_y['total'])}</b>" + (f" · {products(y, y)}" if products(y, y) else ""),
-           f"Касса за неделю: <b>{fmt_rub(c_w['total'])}</b>{_was(c_w['total'], c_p['total'], rub=True)}"]
+    out = [f"🗓 <b>Сводка за {y:%d.%m}</b> · {week_label(w_start, w_end)}, день {(y - w_start).days + 1} из 7", "",
+           f"💳 Касса вчера: <b>{fmt_rub(c_y['total'])}</b>" + (f" · {products(y, y)}" if products(y, y) else ""),
+           f"💳 Касса за неделю: <b>{fmt_rub(c_w['total'])}</b>{_was(c_w['total'], c_p['total'], rub=True)}"]
     if c_y["fees"][0] or c_w["fees"][0]:
-        out.append(f"Регистрации на встречи (оргвзносы): вчера <b>{c_y['fees'][0]}</b>, за неделю {c_w['fees'][0]}")
+        out.append(f"🎟 Регистрации на встречи (оргвзносы): вчера <b>{c_y['fees'][0]}</b>, за неделю {c_w['fees'][0]}")
 
     own = [s for s in stats if s.name in plans and plans[s.name].get("source") != "month"]
     from_goal = [s for s in stats if s.name in plans and plans[s.name].get("source") == "month"]
     none = [s for s in stats if s.name not in plans]
     names = lambda xs: ", ".join(_who(s, tab_urls, short=True) for s in xs)
-    out += ["", "<b>План недели и факт</b>"]
+    out += ["", "🎯 <b>План недели и факт</b>"]
     if plans:
         inside = ", ".join(f"{_e(t)} {f} из {p}" for t, (p, f) in by_prod.items() if p or f)
         pc = percent(sold[1], sold[0])
@@ -589,7 +590,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     if none:
         out.append(f"Не сдали, {len(none)}: {names(none)}")
 
-    out += ["", f"<b>Вчера работали, {len(worked)} из {len(stats)}</b>"]
+    out += ["", f"👥 <b>Вчера работали, {len(worked)} из {len(stats)}</b>"]
     for s, fy, ry, t_y in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
         parts = ([f"оплат {t_y.personal_count}, {fmt_rub(t_y.personal_total)}"] if t_y.personal_count else []) \
             + ([f"первых контактов {fy}"] if fy else []) + ([f"повторных {ry}"] if ry else [])
@@ -605,7 +606,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     out.append("")
     if by_nt:
         top = ", ".join(f"{_who(s, tab_urls, short=True)} {len(s.no_touch)}" for s in by_nt[:3])
-        out.append(f"Просрочен шаг у <b>{no_touch_tot}</b> клиентов из {active_tot}: {top}"
+        out.append(f"⏳ Просрочен шаг у <b>{no_touch_tot}</b> клиентов из {active_tot}: {top}"
                    + (f", ещё {len(by_nt) - 3} партн." if len(by_nt) > 3 else ""))
     else:
         out.append("Просроченных шагов нет: у всех клиентов шаг в сроке")
@@ -619,7 +620,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     links = ([f'<a href="{sheet_url}">Воронка</a>'] if sheet_url else []) \
         + ([f'<a href="{html.escape(money_url)}">Деньги</a>'] if money_url else [])
     if links:
-        out += ["", " · ".join(links)]
+        out += ["", "🔗 " + " · ".join(links)]
     return "\n".join(out)
 
 
