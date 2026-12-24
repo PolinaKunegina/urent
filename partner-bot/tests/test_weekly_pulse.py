@@ -392,9 +392,14 @@ def test_plans_all_reconciliation_and_next_week():
     assert "🔴 Выполнение общее плана: <b>1 из 8</b> · 12%" in cur
     assert "1-й контакт <b>10/1</b> (10%) · повт. <b>5/1</b> (20%)" in cur            # план/факт (конверсия)
     assert "Трек КЛУ <b>7/1</b> (14%) · Профессия 95 <b>1/0</b> (0%)" in cur
+    assert "     Неделя: 1-й контакт <b>10/1</b>" in cur and "Месяц:" not in cur       # цели месяца нет: строки нет
+    stats[0].goals, stats[0].results = {"leads": 30, "c5000": 10}, {"leads": 20, "rep": 25}
+    both = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
+    assert "     Месяц: 1-й контакт <b>30/20</b> (67%) · повт. <b>0/25</b> · Трек КЛУ <b>10/0</b> (0%)" in both
+    stats[0].goals, stats[0].results = {}, {}
     assert "⚪ <b>Без плана · 1</b>" in cur
     assert '<a href="https://x/orlov">Орлов П.</a>: 1-й контакт 0/1 · повт. 0/0' in cur   # плана нет: 0/факт
-    assert "цифры идут как план/факт" in cur
+    assert "Цифры идут как план/факт" in cur
     assert "—" not in cur
     # без ссылок текст остаётся тем же, только без тегов <a>
     plain = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
@@ -402,12 +407,12 @@ def test_plans_all_reconciliation_and_next_week():
 
     nxt = render_plans_all(stats, tabs, date(2026, 12, 26), date(2027, 1, 1), today, {"Петрова Анна": plan})
     assert "Планы на следующую неделю" in nxt and "10/1" not in nxt and "план/факт" not in nxt
-    assert "1-й контакт <b>10</b> · повт. <b>5</b> · продажи <b>8</b> на 130 000 ₽" in nxt
+    assert "Неделя: 1-й контакт <b>10</b> · повт. <b>5</b> · продажи <b>8</b> на 130 000 ₽" in nxt
     assert "Трек КЛУ 7, Профессия 95 1" in nxt and "Не сдали план · 1" in nxt
 
     past = render_plans_all(stats, tabs, start, end, date(2026, 12, 27), {"Петрова Анна": plan}, turn)
     assert "за прошлую неделю" in past and "1-й контакт <b>10/2</b> (20%)" in past and "Цвет считает темп" not in past
-    assert "цифры идут как план/факт" in past
+    assert "Цифры идут как план/факт" in past
 
     for text, mode in [("/plan_all", "cur"), ("/plan-all прошлая", "prev"), ("/plan all след", "next"),
                        ("/planall@pulse_bot next", "next"), ("/plan_all@pulse_bot прошл", "prev")]:

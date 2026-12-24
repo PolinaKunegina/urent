@@ -782,11 +782,22 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
         out.append(f"💰 Деньги: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
                    + (f" · {pc}%" if pc is not None else ""))
 
+    def month_line(s: PartnerStats) -> list[str]:
+        """Цель и факт месяца из блока «Мой месяц» на вкладке, в том же порядке цель/факт."""
+        names = {"leads": "1-й контакт", "rep": "повт."}
+        bits = []
+        for k, title, _ in RESULT_CATS:
+            g, f = int(s.goals.get(k) or 0), int(s.results.get(k) or 0)
+            if g or f:
+                pc = percent(f, g)
+                bits.append(f"{names.get(k, _e(title))} <b>{g}/{f}</b>" + (f" ({pc})" if pc else ""))
+        return [f"     Месяц: {' · '.join(bits)}"] if bits else []
+
     def fact_line(fact, plan) -> str:
         def bit(title, p, f) -> str:
             pc = percent(f, p)
             return f"{title} <b>{p}/{f}</b>" + (f" ({pc})" if pc else "")
-        line = f"{bit('1-й контакт', plan['first'], fact['first'])} · {bit('повт.', plan['rep'], fact['rep'])}"
+        line = f"Неделя: {bit('1-й контакт', plan['first'], fact['first'])} · {bit('повт.', plan['rep'], fact['rep'])}"
         if fact["steps"]:
             line += "\n     " + " · ".join(bit(_e(t), p, f) for t, p, f in fact["steps"])
         if plan["sum"] or fact["sum"]:
@@ -799,12 +810,13 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     if future:
         for s, fact, plan, done, pl in sorted(rows, key=lambda r: (-r[2]["sum"], r[0].name)):
             out += ["", f"<b>{who(s)}</b>{origin(pl)}",
-                    f"1-й контакт <b>{plan['first']}</b> · повт. <b>{plan['rep']}</b> · продажи <b>{plan['cnt']}</b>"
+                    f"Неделя: 1-й контакт <b>{plan['first']}</b> · повт. <b>{plan['rep']}</b> · продажи <b>{plan['cnt']}</b>"
                     + (f" на {fmt_rub(plan['sum'])}" if plan["sum"] else "")]
             if plan["cnt"]:
                 out.append(f"     {_plan_products(pl.get('personal_sales'))}")
             if plan["ncnt"] or plan["nsum"]:
                 out.append(f"     сетка: {plan['ncnt']} шт на {fmt_rub(plan['nsum'])}")
+            out += month_line(s)
     else:
         groups = [("🔴", "Отстают от плана"), ("🟡", "Идут медленнее плана"),
                   ("🟢", "В графике" if current else "План выполнен"), ("⚪", "Продаж в плане нет")]
@@ -818,7 +830,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
             out += ["", f"{light} <b>{title} · {len(items)}</b>"]
             for s, fact, plan, done, pl in items:
                 pc = f" · {round(done * 100)}%" if done is not None else ""
-                out += [f"<b>{who(s)}</b>{pc}{origin(pl)}", f"     {fact_line(fact, plan)}"]
+                out += [f"<b>{who(s)}</b>{pc}{origin(pl)}", f"     {fact_line(fact, plan)}", *month_line(s)]
 
     if no_plan:
         title = "Не сдали план" if future else "Без плана"
@@ -839,7 +851,8 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     if current and rows:
         notes.append(f"Цвет считает темп: к {day_n}-му дню недели ждём {round(pace * 100)}% плана.")
     if not future:
-        notes.append("В строках партнёров цифры идут как план/факт, в скобках конверсия шага. Процент рядом "
+        notes.append("У каждого партнёра две строки: неделя и месяц. Цифры идут как план/факт, в скобках "
+                     "конверсия шага. Месяц берётся из блока «Мой месяц» на вкладке. Процент рядом "
                      "с именем и цвет считаются только по оплаченным продажам.")
     if notes:
         out += ["", f"<i>{' '.join(notes)}</i>"]
