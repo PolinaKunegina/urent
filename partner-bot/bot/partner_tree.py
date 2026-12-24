@@ -720,7 +720,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
         return _link(_e(_short_name(s.label) if short else s.label), tab_urls.get(s.name, ""))
 
     def origin(pl: dict) -> str:                 # план разобран из сообщения в чате, а не сдан через /plan
-        return " · план из чата" if pl.get("source") == "chat" else ""
+        return {"chat": " · план из чата", "month": " · план из цели месяца"}.get(pl.get("source"), "")
     future = start > today
     current = start <= today <= end
     fact_end = min(end, today)
@@ -756,8 +756,11 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
         out = [f"📊 <b>{_link(title, report_url)}</b>", f"{week_label(start, end)} · день {day_n} из 7"]
     else:
         out = [f"📊 <b>{_link('План и факт за прошлую неделю', report_url)}</b>", week_label(start, end)]
-    handed = ", ".join(who(r[0], short=True) for r in sorted(rows, key=lambda r: r[0].name))
-    out += ["", f"<b>Сеть</b> · план сдали {len(rows)} из {len(stats)}" + (f": {handed}" if handed else "")]
+    own = [r for r in rows if r[4].get("source") != "month"]        # сдали сами, а не посчитано из цели месяца
+    handed = ", ".join(who(r[0], short=True) for r in sorted(own, key=lambda r: r[0].name))
+    out += ["", f"<b>Сеть</b> · план сдали {len(own)} из {len(stats)}" + (f": {handed}" if handed else "")]
+    if len(own) < len(rows):
+        out.append(f"План из цели месяца: {', '.join(who(r[0], short=True) for r in rows if r not in own)}")
 
     if rows and future:
         out += [f"{FIRST}: <b>{tot_p['first']}</b>",

@@ -65,6 +65,17 @@ def month_goals(plans: list[dict]) -> dict[str, int]:
     return out
 
 
+def week_plan_from_goal(goals: dict, done: dict, weeks_left: int) -> dict:
+    """План недели из цели месяца, вписанной руками: остаток цели делится на оставшиеся недели, вверх.
+    goals, done: шаг → число (done это факт месяца до начала недели). Формат как у плана из /plan."""
+    need = lambda k: -(-max(int(goals.get(k) or 0) - int(done.get(k) or 0), 0) // max(weeks_left, 1))
+    sales = [{"product": STEP_TITLES[k], "count": need(k), "price": STEP_PRICES.get(k, 0.0),
+              "total": need(k) * STEP_PRICES.get(k, 0.0)} for k in SALE_STEPS if need(k)]
+    return {"first_touches": need("leads"), "repeat_touches": need("rep"), "personal_sales": sales,
+            "personal_total": sum(x["total"] for x in sales), "network_sales": [], "network_total": 0.0,
+            "source": "month"}
+
+
 def percent(fact: float, plan: float | None) -> str:
     """«80%»; пусто, когда плана нет: делить не на что."""
     return f"{round(100 * fact / plan)}%" if plan else ""

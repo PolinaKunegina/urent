@@ -103,7 +103,7 @@ RESULT_CATS = [   # (ключ, подпись, по какому статусу 
     ("c240", STEP_TITLES["c240"], r"(?<!\d)(?:240|280)(?!\d)"),   # ключ прежний: история результатов не теряется
 ]
 SALE_CATS = [k for k, _, rx in RESULT_CATS if rx]
-GOAL_LABEL = "Цель (из планов недели)"   # цель месяца складывает бот из планов недель, руками её не вписывают
+GOAL_LABEL = "Цель: своя или из планов недели"   # вписана руками: бот делит её на недели; пусто: складывает из планов
 BIG_CAT = "c240"               # колонка пакетов от 280 есть не у всех: только где стоит цель или была продажа
 
 
@@ -455,9 +455,13 @@ def partner_links(gid: int, plan_col: int, toc_gid: int | None, guide_gid: int |
 
 
 def header_protection_ranges(sheet_id: int, width: int, big: bool = False) -> list[dict]:
-    """Строки 1–4 под защитой целиком: цель месяца теперь пишет бот из планов недель."""
-    return [{"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": HEADER_ROW,
-             "startColumnIndex": 0, "endColumnIndex": width}]
+    """Строки 1–4 под защитой, кроме ячеек целей месяца: партнёр может вписать свою цель."""
+    g0, g1 = MONTH_COL + 1, MONTH_COL + 1 + len(month_cats(big))
+
+    def r(r0, r1, c0, c1):
+        return {"sheetId": sheet_id, "startRowIndex": r0, "endRowIndex": r1,
+                "startColumnIndex": c0, "endColumnIndex": c1}
+    return [r(0, 1, 0, width), r(1, 2, 0, g0), r(1, 2, g1, width), r(2, HEADER_ROW, 0, width)]
 
 
 def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";", big: bool = False,
@@ -512,7 +516,7 @@ def month_block_requests(sheet_id: int, big: bool = False) -> list[dict]:
                                                              "backgroundColor": MONTH_BG,
                                                              "horizontalAlignment": "CENTER"},
              "userEnteredFormat(textFormat,backgroundColor,horizontalAlignment)"),
-        cell(rng(1, 2, MONTH_COL + 1, MONTH_COL + n + 1), {"backgroundColor": MONTH_BG, "horizontalAlignment": "CENTER",
+        cell(rng(1, 2, MONTH_COL + 1, MONTH_COL + n + 1), {"backgroundColor": YELLOW, "horizontalAlignment": "CENTER",
                                                              "textFormat": {"bold": True, "fontSize": 11}},
              "userEnteredFormat(backgroundColor,horizontalAlignment,textFormat)"),
         cell(rng(2, 3, MONTH_COL + 1, MONTH_COL + n + 1), {"backgroundColor": FACT_BG, "horizontalAlignment": "CENTER",
@@ -524,7 +528,10 @@ def month_block_requests(sheet_id: int, big: bool = False) -> list[dict]:
                                                                  "textFormat": {"bold": True, "fontSize": 11}},
              "userEnteredFormat(numberFormat,horizontalAlignment,backgroundColor,textFormat)"),
         cell(rng(0, 1, MONTH_COL + 1, MONTH_COL + n + 2), {"wrapStrategy": "WRAP"}, "userEnteredFormat.wrapStrategy"),
-        {"setDataValidation": {"range": rng(1, 2, MONTH_COL + 1, MONTH_COL + n + 1)}},    # подсказку «впишите» снимаем
+        {"setDataValidation": {"range": rng(1, 2, MONTH_COL + 1, MONTH_COL + n + 1), "rule": {
+            "condition": {"type": "NUMBER_GREATER_THAN_EQ", "values": [{"userEnteredValue": "0"}]},
+            "inputMessage": "Своя цель на месяц числом: бот разложит её по неделям. "
+                            "Пусто: цель сложится из планов недель", "strict": True}}},
     ]
 
 

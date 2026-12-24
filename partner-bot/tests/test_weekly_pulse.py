@@ -1,5 +1,6 @@
 """Тесты для отчётной недели Сб-Пт, первых/повторных касаний, кликабельных ссылок,
 дерева наставников, оборота по сетке и недельных планов (/plan). Имена вымышленные."""
+import json
 from datetime import date, datetime, timedelta, timezone
 
 from bot.admin_api import clear_ref_cache, lookup_referrers
@@ -492,13 +493,20 @@ def test_month_block_written_from_cash(tmp_path):
     cash = [head, [date(2026, 12, 8), "Петрова Анна", "Книга ЛУ", 5000, "вход"],
             [date(2026, 12, 15), "Петрова Анна", "Книга ЛУ", 5000, "вход"]]       # 15.12: неделя без плана
     write_month(sh, store, "B", [tab], today, cash)
-    assert sh.data["'Петрова Анна'!J2:N2"] == [10, 10, 4, "", ""] and tab.goals == {"leads": 10, "rep": 10, "c5000": 4}
-    # факт только за недели с планом: первое касание 02.12 было до них, повторное 09.12 и оплата 08.12 внутри
+    # касания: цель это сумма планов недель. Трек: на вкладке своя цель 3, она главнее суммы планов (4)
+    assert sh.data["'Петрова Анна'!J2:N2"] == [10, 10, 3, "", ""] and tab.goals == {"leads": 10, "rep": 10, "c5000": 3}
+    # факт касаний только за недели с планом: первое касание 02.12 было до них, повторное 09.12 внутри
     row = sh.data["'Петрова Анна'!J3:O3"]
     assert row[0] == '=0&IF(N(J2)>0;" · "&ROUND(100*0/J2)&"%";"")&" (за месяц 1)"'
     assert row[1] == '=1&IF(N(K2)>0;" · "&ROUND(100*1/K2)&"%";"")'               # совпало с месяцем: без скобок
-    assert row[2].startswith("=1&IF(N(L2)>0;") and row[2].endswith('&" (за месяц 2)"')
-    assert row[-1].endswith('&" (за месяц 2)"') and tab.results["c5000"] == 1 and tab.results["leads"] == 0
+    assert row[2] == '=2&IF(N(L2)>0;" · "&ROUND(100*2/L2)&"%";"")'               # своя цель месяца: факт за весь месяц
+    assert tab.results["c5000"] == 2 and tab.results["leads"] == 0
+    assert json.loads(store.get_setting("manual_goals:B:2026-12"))["Петрова Анна"] == {"c5000": 3}
+    # партнёр стёр свою цель: трек возвращается к сумме планов недель, факт снова за недели с планом
+    tab.goals = {"leads": 10, "rep": 10}
+    write_month(sh, store, "B", [tab], today, cash)
+    assert sh.data["'Петрова Анна'!J2:N2"] == [10, 10, 4, "", ""]
+    assert sh.data["'Петрова Анна'!J3:O3"][2].endswith('&" (за месяц 2)"') and tab.results["c5000"] == 1
     write_month(sh, store, "B", [tab], today, [head, [date(2026, 12, 8), "Петрова Анна", "Пакет Старшего Ментора",
                                                       280000, "пакет"]])
     write_month(sh, store, "B", [tab], today, [])          # касса не прочиталась: продажи остаются прежними
@@ -506,6 +514,29 @@ def test_month_block_written_from_cash(tmp_path):
     tab.month_ok, sh.data = False, None                    # блок под старыми подписями: не пишем мимо колонок
     write_month(sh, store, "B", [tab], today, [head])
     assert sh.data is None
+
+
+def test_week_plan_from_month_goal(tmp_path):
+    """Своя цель месяца на вкладке раскладывается по неделям: остаток делится на оставшиеся недели."""
+    from bot.results import week_plans
+    from bot.store import Store
+
+    store = Store(str(tmp_path / "t.db"))
+    store.set_setting("manual_goals:B:2026-12", json.dumps({"Петрова Анна": {"leads": 30, "c5000": 10, "c95": 1},
+                                                           "Орлов Пётр": {"leads": 8}}))
+    anna = PartnerTab(name="Петрова Анна", clients=[
+        Lead(row=5 + i, number=str(i), name=f"Клиент {i}", touches=[Touch(1, date(2026, 12, 3 + i), "")])
+        for i in range(20)])                                        # 16 первых контактов до 19.12
+    orlov = PartnerTab(name="Орлов Пётр", clients=[])
+    store.save_weekly_plan({"week_start": "2026-12-19", "week_end": "2026-12-25", "partner": "Орлов Пётр",
+                            "first_touches": 2, "repeat_touches": 0, "personal_sales": []})
+    money = [["Дата", "Партнёр", "Продукт", "Пришло, ₽", "Ступень"],
+             [date(2026, 12, 10), "Петрова Анна", "Книга ЛУ", 5000, "вход"]]
+    plans = week_plans(store, [("B", [anna, orlov])], date(2026, 12, 19), date(2026, 12, 25), money)
+    p = plans["Петрова Анна"]
+    assert p["source"] == "month" and p["first_touches"] == 7      # (30 - 16) на две недели: 19.12 и 26.12
+    assert [(x["product"], x["count"]) for x in p["personal_sales"]] == [("Трек КЛУ", 5), ("Профессия 95", 1)]
+    assert plans["Орлов Пётр"]["first_touches"] == 2 and plans["Орлов Пётр"]["source"] == "bot"   # свой план главнее
 
 
 def test_week_sheet_relayout_when_columns_change(monkeypatch):

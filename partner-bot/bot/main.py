@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
 from telegram.constants import ParseMode
@@ -718,10 +718,17 @@ async def _refresh_week_sheet(ctx, net) -> None:
         from .report import week_sheet
         money_items, _, tree, _ = await _load_money_snapshot(ctx, net.today)
         start, _ = sat_fri_week(net.today)
-        plans = {p["partner"]: p for p in _store(ctx).get_weekly_plans(start.isoformat())}
+        plans = _week_plans(ctx, net, start, money_items)
         await asyncio.to_thread(week_sheet, _cfg(ctx), net, plans, money_items, tree)
     except Exception:
         log.exception("Не удалось записать лист плана и факта недели")
+
+
+def _week_plans(ctx, net, start, money_items) -> dict:
+    """Планы недели: сданные через /plan, а где их нет, посчитанные из своей цели месяца на вкладке."""
+    from .results import week_plans
+    return week_plans(_store(ctx), [(b.sheet_id, b.tabs) for b in net.books], start, start + timedelta(days=6),
+                      money_items)
 
 
 async def _plan_context(ctx, username: str) -> dict | None:
@@ -764,7 +771,7 @@ async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
     turnovers = {s.name: compute_turnover(s.name, start, end, money_items, tree, unmatched) for s in net.reporting}
     store = _store(ctx)
-    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    cur_plans = _week_plans(ctx, net, start, money_items)
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
                                   net.main_url(), money_items=money_items, today=net.today,
@@ -797,7 +804,7 @@ async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[st
         fact_end = min(end, net.today)
         turnovers = {s.name: compute_turnover(s.name, start, fact_end, money_items, tree, unmatched)
                      for s in net.reporting}
-    plans = {p["partner"]: p for p in _store(ctx).get_weekly_plans(start.isoformat())}
+    plans = _week_plans(ctx, net, start, money_items if start <= net.today else None)
     text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers,
                             tab_urls={s.name: net.tab_url(s.name) for s in net.reporting},
                             report_url=net.summary_url())
@@ -887,7 +894,7 @@ async def _build_myweek(ctx: ContextTypes.DEFAULT_TYPE, username: str,
     other_s, other_e = sat_fri_week(net.today) if prev else prev_sat_fri_week(net.today)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
     turnover = compute_turnover(partner.name, start, end, money_items, tree, unmatched)
-    plan = _store(ctx).get_weekly_plan(start.isoformat(), partner.name)
+    plan = _week_plans(ctx, net, start, money_items).get(partner.name)
     text = render_partner_weekly(stats, tab, start, end, turnover, plan, net.tab_url(partner.name))
     if prev:
         btn = InlineKeyboardButton(f"Текущая неделя ({week_label(other_s, other_e)})", callback_data="myweek:cur:edit")
@@ -1372,7 +1379,7 @@ async def job_partner_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     start, end = sat_fri_week(net.today)
     nxt_start, nxt_end = next_sat_fri_week(net.today)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
-    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    cur_plans = _week_plans(ctx, net, start, money_items)
     markup = InlineKeyboardMarkup([[
         InlineKeyboardButton(f"Составить план ({week_label(nxt_start, nxt_end)})", callback_data="plan:start")
     ]])
@@ -1417,7 +1424,7 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
     turnovers = {s.name: compute_turnover(s.name, start, end, money_items, tree, unmatched) for s in net.reporting}
     store = _store(ctx)
-    cur_plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    cur_plans = _week_plans(ctx, net, start, money_items)
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
                                   net.main_url(), money_items=money_items, today=net.today,

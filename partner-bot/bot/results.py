@@ -4,16 +4,18 @@
 таблица «Деньги» не подключена: план по продажам закрывает оплата, а не отметка.
 
 В первый раз бот только запоминает статусы (то, что было до запуска, не засчитывается).
-Цель месяца бот складывает из планов недель, начавшихся в этом месяце. Первого числа цели
-прошлого месяца уходят в архив бота.
+Цель и план сведены в обе стороны. Есть планы недель: цель месяца это их сумма. Партнёр вписал
+свою цель месяца: бот делит её остаток на оставшиеся недели, это план недели, пока своего нет.
+Первого числа цели прошлого месяца уходят в архив бота.
 """
 from __future__ import annotations
 
+import json
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from .store import Store
-from .funnel import month_goals, step_of
+from .funnel import month_goals, step_of, week_plan_from_goal
 from .funnel import STEP_TITLES
 from .workbook import (BIG_CAT, MONTHS_NOM, RESULT_CATS, SALE_CATS, PartnerTab, col_letter, month_cats,
                        month_result_row, new_leads_in_month, result_cats)
@@ -94,6 +96,33 @@ def planned_fact(tab: PartnerTab, plans: list[dict], today: date, money_items: l
     return out
 
 
+def week_plans(store: Store, books: list, start: date, end: date, money_items: list[list] | None) -> dict[str, dict]:
+    """Планы недели всех партнёров: сданный через /plan главный; у кого его нет, но в блоке «Мой месяц»
+    стоит своя цель, план недели считается из неё: остаток цели на оставшиеся недели месяца.
+    books: [(id таблицы, вкладки)]. Неделя относится к месяцу, в котором началась."""
+    from .partner_tree import _aggregate_sales, count_touches
+    plans = {p["partner"]: p for p in store.get_weekly_plans(start.isoformat())}
+    first = start.replace(day=1)
+    weeks_left = sum(1 for i in range(0, 35, 7) if (start + timedelta(days=i)).month == start.month)
+    for book, tabs in books:
+        manual_all = json.loads(store.get_setting(f"manual_goals:{book}:{start:%Y-%m}") or "{}")
+        for t in tabs:
+            goals = manual_all.get(t.name)
+            if t.name in plans or not goals:
+                continue
+            done: dict[str, int] = {}
+            if start > first:
+                done["leads"], done["rep"] = count_touches(t, first, start - timedelta(days=1))
+                for ln in _aggregate_sales((money_items or [])[1:], {t.name.lower()}, first,
+                                           start - timedelta(days=1))[0]:
+                    step = step_of(ln.product, ln.unit_price)
+                    if step:
+                        done[step] = done.get(step, 0) + ln.count
+            plans[t.name] = {**week_plan_from_goal(goals, done, weeks_left), "partner": t.name,
+                             "week_start": start.isoformat(), "week_end": end.isoformat(), "updated_at": ""}
+    return plans
+
+
 def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: date,
                 money_items: list[list] | None = None) -> None:
     """Переносит счётчики в блок «Мой месяц»; в новом месяце архивирует и очищает цели.
@@ -119,6 +148,8 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
     by_tab: dict[str, list[dict]] = {}
     for p in store.month_plans(month):
         by_tab.setdefault(p["partner"], []).append(p)
+    auto_all = json.loads(store.get_setting(f"auto_goals:{book}:{month}") or "{}")
+    manual_all = json.loads(store.get_setting(f"manual_goals:{book}:{month}") or "{}")
     data = []
     shown: dict[str, dict] = {}
     sep = sheet.sep()
@@ -127,28 +158,33 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
             continue
         c0 = t.month_col
         n = len(month_cats(t.month_big))
-        goals = month_goals(by_tab[t.name]) if t.name in by_tab else None
+        weekly = {k: v for k, v in month_goals(by_tab.get(t.name, [])).items() if v}
+        on_sheet = {} if rollover else {k: int(v) for k, v in t.goals.items() if v}
+        # своя цель: в ячейке не то, что бот писал сам, и не сумма планов недель
+        manual = {k: v for k, v in on_sheet.items() if v != auto_all.get(t.name, {}).get(k) and v != weekly.get(k)}
+        goals = {**weekly, **manual}
+        auto_all[t.name] = {k: v for k, v in weekly.items() if k not in manual}
+        manual_all[t.name] = manual
         whole = {k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}
-        shown[t.name] = fact = whole
-        if goals is not None:        # цель и факт за один период: только недели с планом
-            fact = {**whole, **planned_fact(t, by_tab[t.name], today, money_items)}
-            if not money_items and money_items is not None:      # касса не прочиталась: продажи прежние
-                whole = {k: v for k, v in whole.items() if k not in SALE_CATS}
-            shown[t.name] = fact
-        if goals is not None:        # плана недели в этом месяце ещё нет: прежние цифры цели не трогаем
-            data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
-                         "values": [[goals.get(k) or "" for k, _, _ in month_cats(t.month_big)]]})
-            t.goals = {k: v for k, v in goals.items() if v}
-        if (counts.get((t.name, BIG_CAT)) or (goals or {}).get(BIG_CAT)) and not t.month_big:
+        fact = dict(whole)
+        if t.name in by_tab:         # цель из планов недель: факт за те же недели; своя цель месяца: за весь месяц
+            planned = planned_fact(t, by_tab[t.name], today, money_items)
+            fact.update({k: v for k, v in planned.items() if k not in manual})
+        cash_ok = bool(money_items) or money_items is None
+        shown[t.name] = fact
+        data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
+                     "values": [[goals.get(k) or "" for k, _, _ in month_cats(t.month_big)]]})
+        t.goals = goals
+        if (counts.get((t.name, BIG_CAT)) or goals.get(BIG_CAT)) and not t.month_big:
             # первая продажа или план пакета от 280: подпись справа от блока, по ней sync соберёт блок с новой колонкой
             data.append({"range": f"'{t.name}'!{col_letter(c0 + n + 2)}1", "values": [[STEP_TITLES[BIG_CAT]]]})
         data.append({"range": f"'{t.name}'!{col_letter(c0)}1",
                      "values": [[f"Мой месяц: {MONTHS_NOM[today.month - 1]}"]]})
+        brackets = {k: v for k, v in whole.items() if cash_ok or k not in SALE_CATS}
         data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + n)}3",
-                     "values": [month_result_row(fact, c0, sep, t.month_big, whole if goals is not None else None)]})
-        if rollover and goals is None:
-            data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + n)}2",
-                         "values": [[""] * n]})
+                     "values": [month_result_row(fact, c0, sep, t.month_big, brackets)]})
+    store.set_setting(f"auto_goals:{book}:{month}", json.dumps(auto_all, ensure_ascii=False))
+    store.set_setting(f"manual_goals:{book}:{month}", json.dumps(manual_all, ensure_ascii=False))
     if data:
         r = sheet.s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sheet.id}/values:batchUpdate",
                          json={"valueInputOption": "USER_ENTERED", "data": data}, timeout=60)
@@ -156,5 +192,5 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
     store.set_setting(f"goals_month:{book}", month)
     for t in tabs:                   # чтобы отчёты сразу видели свежие цифры
         t.results = shown.get(t.name) or {k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}
-        if rollover:
+        if rollover and t.name not in shown:
             t.goals = {}
