@@ -189,16 +189,30 @@ def test_compact_morning_report_no_client_name_wall():
         [date(2026, 12, 13), "Орлов Пётр", "Книга ЛУ", 5000, "вход"],
         [date(2026, 12, 14), "Орлов Пётр", "Пакет ментора", 95000, "пакет"],
     ]
-    text = render_managers_morning(st_list, tabs_by_name, today, money_items, "https://sheet")
-    assert "<b>Сводка по сети за 14.12</b> (Сб 12.12 - Пт 18.12)" in text
-    assert "Продажи с начала недели по продуктам:" in text
-    assert "Просрочка / нет шага (30 из 32): Петрова А. (30)" in text
-    assert "Отодвинуты >14 дн. (фиолетовые, 1): Петрова А. (1)" in text
-    assert "Клиент 0" not in text
-    assert "Клиент 29" not in text
-    assert "Отложенный Лид" not in text
-    assert "Пока без обновлений за вчера (2):" in text
-    assert len(text) < 1500
+    money_items.append([date(2026, 12, 14), "", "Встреча года: Организационный взнос", 1500, ""])
+    money_items.append([date(2026, 12, 7), "Орлов Пётр", "Книга ЛУ", 5000, "вход"])       # те же дни прошлой недели
+    plan = {"first_touches": 4, "repeat_touches": 2, "source": "bot",
+            "personal_sales": [{"product": "Книга ЛУ", "count": 2, "price": 5000, "total": 10000}]}
+    text = render_managers_morning(st_list, tabs_by_name, today, money_items, "https://sheet",
+                                   tab_urls={"Орлов Пётр": "https://x/orlov"}, money_url="https://x/money",
+                                   plans_by_partner={"Орлов Пётр": plan, "Новикова Дарья": {"source": "month"}})
+    assert "<b>Сводка за 14.12</b> · Сб 12.12 - Пт 18.12, день 3 из 7" in text
+    # сначала деньги: вся касса, оргвзнос отдельно как регистрация, лицензия под единым названием
+    assert "Касса вчера: <b>96 500 ₽</b> · Лицензия 125 1 (95 000 ₽)" in text
+    assert "Касса за неделю: <b>101 500 ₽</b> ▲ было 5 000 ₽" in text
+    assert "Регистрации на встречи (оргвзносы): вчера <b>1</b>, за неделю 1" in text
+    # план недели: продажи первыми, стрелка к тем же дням прошлой недели, потом кто сдал и кто нет
+    assert "  Продажи: <b>2 из 2</b> · 100% ▲ было 1 (Трек КЛУ 1 из 2, Лицензия 125 1 из 0)" in text
+    assert "  Первый контакт: <b>1 из 4</b> · 25% ▲ было 0" in text
+    assert 'Сдали, 1: <a href="https://x/orlov">Орлов П.</a>' in text
+    assert "Из цели месяца, 1: Новикова Д." in text and "Не сдали, 1: Петрова А." in text
+    assert "<b>Вчера работали, 1 из 3</b>" in text and "оплат 1, 95 000 ₽, первых контактов 1" in text
+    assert "Без действий, 2: Петрова А., Новикова Д.*" in text and "* вкладка пустая" in text
+    assert "Просрочен шаг у <b>30</b> клиентов из 32: Петрова А. 30" in text
+    assert "Отодвинуты дальше 14 дней, 1: Петрова А. 1" in text
+    assert text.endswith('<a href="https://sheet">Воронка</a> · <a href="https://x/money">Деньги</a>')
+    assert "Клиент 0" not in text and "Отложенный Лид" not in text and "—" not in text
+    assert len(text) < 1700
 
 
 def test_weekly_plans_store_and_downline_aggregation(tmp_path):

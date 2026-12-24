@@ -517,122 +517,109 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
                             sheet_url: str = "", errors: list[str] | None = None,
                             tab_urls: dict[str, str] | None = None, money_url: str = "",
                             plans_by_partner: dict[str, dict] | None = None) -> str:
-    """Компактная утренняя сводка руководителям (влезает в 1 экран телефона, без списков имён клиентов)."""
+    """Утренняя сводка руководителям за вчера: сначала деньги, потом план недели и кто его сдал,
+    потом люди. Стрелки сравнивают неделю с теми же днями прошлой недели."""
     y = today - timedelta(days=1)
     w_start, w_end = sat_fri_week(y)
-    p_set = {s.name.lower() for s in stats}
+    p_start, p_y = w_start - timedelta(days=7), y - timedelta(days=7)
+    data = (money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items) or []
+    plans = {s.name: plans_by_partner[s.name] for s in stats if s.name in (plans_by_partner or {})}
 
-    y_first = y_rep = w_first = w_rep = 0
-    worked = []
-    silent = []
+    worked, silent = [], []
+    tot = {FIRST: [0, 0, 0], REPEAT: [0, 0, 0]}              # план, факт, факт тех же дней прошлой недели
+    sold, by_prod = [0, 0, 0], {}
     for s in stats:
         tab = tabs_by_name.get(s.name)
         fy, ry = count_touches(tab, y, y) if tab else (0, 0)
-        fw, rw = count_touches(tab, w_start, y) if tab else (0, 0)
-        y_first += fy
-        y_rep += ry
-        w_first += fw
-        w_rep += rw
         t_y = compute_turnover(s.name, y, y, money_items)
-        has_hours = bool(s.yesterday_fact and sum(s.yesterday_fact.values()) > 0)
-        if fy or ry or t_y.personal_count or has_hours:
-            worked.append((s, fy, ry, t_y, has_hours))
+        if fy or ry or t_y.personal_count:
+            worked.append((s, fy, ry, t_y))
         else:
-            silent.append(_who(s, tab_urls, short=True))
+            silent.append(_who(s, tab_urls, short=True) + ("" if s.active or s.closed else "*"))
+        pl = plans.get(s.name)
+        if not pl:
+            continue
+        fw, rw = count_touches(tab, w_start, y) if tab else (0, 0)
+        pf, pr = count_touches(tab, p_start, p_y) if tab else (0, 0)
+        for key, p, f, was in ((FIRST, pl.get("first_touches"), fw, pf), (REPEAT, pl.get("repeat_touches"), rw, pr)):
+            tot[key][0] += int(p or 0)
+            tot[key][1] += f
+            tot[key][2] += was
+        steps, p_all, f_all = sales_by_step(pl.get("personal_sales"), _aggregate_sales(data, {s.name.lower()}, w_start, y)[0])
+        _, _, was_all = sales_by_step(pl.get("personal_sales"), _aggregate_sales(data, {s.name.lower()}, p_start, p_y)[0])
+        for title, p, f in steps:
+            cur = by_prod.setdefault(title, [0, 0])
+            cur[0], cur[1] = cur[0] + p, cur[1] + f
+        sold = [sold[0] + p_all, sold[1] + f_all, sold[2] + was_all]
 
-    def cash_line(title: str, c: dict) -> str:
-        parts = [f"{name} {fmt_rub(c[k][1])} ({c[k][0]})" for k, name in
-                 (("sales", "продажи"), ("subs", "подписки"), ("fees", "оргвзносы")) if c[k][0]]
-        return f"{title}: <b>{fmt_rub(c['total'])}</b>" + (" · " + " · ".join(parts) if parts else "")
+    def products(a: date, b: date) -> str:
+        """«Трек КЛУ 5 (25 000 ₽) · Подписка 1 (8 500 ₽)»: что оплатили, без оргвзносов, по всей кассе."""
+        got: dict[str, list] = {}
+        for r in data:
+            if len(r) >= 4 and isinstance(r[0], date) and a <= r[0] <= b and not is_fee(str(r[2] or "")):
+                cur = got.setdefault(title_of(str(r[2] or ""), float(r[3] or 0)) or "Без названия", [0, 0.0])
+                cur[0], cur[1] = cur[0] + 1, cur[1] + float(r[3] or 0)
+        return " · ".join(f"{_e(k)} {n} ({fmt_rub(v)})" for k, (n, v) in sorted(got.items(), key=lambda x: -x[1][1]))
 
-    out = [
-        f"<b>Сводка по сети за {y:%d.%m}</b> ({week_label(w_start, w_end)})",
-        f"Партнёров в отчёте: <b>{len(stats)}</b> | Обновили вчера: <b>{len(worked)}</b> из {len(stats)}",
-        f"За вчера: {FIRST} <b>{y_first}</b> | {REPEAT} <b>{y_rep}</b>",
-        f"С начала недели: {FIRST} <b>{w_first}</b> | {REPEAT} <b>{w_rep}</b>",
-        cash_line("Касса за вчера, вся сеть", cash_summary(money_items, y, y)),
-        cash_line("Касса с начала недели, вся сеть", cash_summary(money_items, w_start, y)),
-    ]
+    c_y, c_w, c_p = cash_summary(money_items, y, y), cash_summary(money_items, w_start, y), \
+        cash_summary(money_items, p_start, p_y)
+    out = [f"<b>Сводка за {y:%d.%m}</b> · {week_label(w_start, w_end)}, день {(y - w_start).days + 1} из 7", "",
+           f"Касса вчера: <b>{fmt_rub(c_y['total'])}</b>" + (f" · {products(y, y)}" if products(y, y) else ""),
+           f"Касса за неделю: <b>{fmt_rub(c_w['total'])}</b>{_was(c_w['total'], c_p['total'], rub=True)}"]
+    if c_y["fees"][0] or c_w["fees"][0]:
+        out.append(f"Регистрации на встречи (оргвзносы): вчера <b>{c_y['fees'][0]}</b>, за неделю {c_w['fees'][0]}")
 
-    # план недели и факт к нему: только партнёры, у которых план есть, как в /plan_all
-    plans = {s.name: plans_by_partner[s.name] for s in stats if s.name in (plans_by_partner or {})}
+    own = [s for s in stats if s.name in plans and plans[s.name].get("source") != "month"]
+    from_goal = [s for s in stats if s.name in plans and plans[s.name].get("source") == "month"]
+    none = [s for s in stats if s.name not in plans]
+    names = lambda xs: ", ".join(_who(s, tab_urls, short=True) for s in xs)
+    out += ["", "<b>План недели и факт</b>"]
     if plans:
-        data = money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items
-        tot = {FIRST: [0, 0], REPEAT: [0, 0]}
-        sold = [0, 0]
-        for s in stats:
-            pl = plans.get(s.name)
-            if not pl:
-                continue
-            tab = tabs_by_name.get(s.name)
-            f_n, r_n = count_touches(tab, w_start, y) if tab else (0, 0)
-            tot[FIRST][0] += int(pl.get("first_touches") or 0)
-            tot[FIRST][1] += f_n
-            tot[REPEAT][0] += int(pl.get("repeat_touches") or 0)
-            tot[REPEAT][1] += r_n
-            lines, _, _ = _aggregate_sales(data, {s.name.lower()}, w_start, y)
-            steps, p_all, f_all = sales_by_step(pl.get("personal_sales"), lines)
-            for title, p, f in steps:
-                cur = tot.setdefault(title, [0, 0])
-                cur[0], cur[1] = cur[0] + p, cur[1] + f
-            sold[0], sold[1] = sold[0] + p_all, sold[1] + f_all
-        tot[TOTAL] = sold
-        out += ["", f"<b>План недели и факт</b> (у кого есть план: {len(plans)} из {len(stats)}):"]
-        for title, (p, f) in tot.items():
+        inside = ", ".join(f"{_e(t)} {f} из {p}" for t, (p, f) in by_prod.items() if p or f)
+        pc = percent(sold[1], sold[0])
+        out.append(f"  Продажи: <b>{sold[1]} из {sold[0]}</b>" + (f" · {pc}" if pc else "") + _was(sold[1], sold[2])
+                   + (f" ({inside})" if inside else ""))
+        for key in (FIRST, REPEAT):
+            p, f, was = tot[key]
             pc = percent(f, p)
-            out.append(f"  - {_e(title)}: <b>{f} из {p}</b>" + (f" · {pc}" if pc else ""))
+            out.append(f"  {key}: <b>{f} из {p}</b>" + (f" · {pc}" if pc else "") + _was(f, was))
+    out.append(f"Сдали, {len(own)}: {names(own)}" if own else "План пока никто не сдал")
+    if from_goal:
+        out.append(f"Из цели месяца, {len(from_goal)}: {names(from_goal)}")
+    if none:
+        out.append(f"Не сдали, {len(none)}: {names(none)}")
 
-    w_prod_lines, _, _ = _aggregate_network_products(money_items, p_set, w_start, y)
-    if w_prod_lines:
-        out += ["", "<b>Продажи с начала недели по продуктам:</b>"]
-        out += _format_sales_lines(w_prod_lines)
-
-    out += ["", f"<b>Динамика за {y:%d.%m}:</b>"]
-    if worked:
-        for s, fy, ry, t_y, has_hours in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
-            parts = [f"1-й контакт: {fy}", f"повт.: {ry}"]
-            if t_y.personal_count:
-                parts.append(f"оплат: {t_y.personal_count} ({fmt_rub(t_y.personal_total)})")
-            if has_hours:
-                parts.append(f"время: {_hours_line(s.yesterday_fact)} ч")
-            out.append(f"  - <b>{_who(s, tab_urls)}</b>: " + " | ".join(parts))
-    else:
-        out.append("  за вчера касаний и продаж ещё не вносили")
+    out += ["", f"<b>Вчера работали, {len(worked)} из {len(stats)}</b>"]
+    for s, fy, ry, t_y in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
+        parts = ([f"оплат {t_y.personal_count}, {fmt_rub(t_y.personal_total)}"] if t_y.personal_count else []) \
+            + ([f"первых контактов {fy}"] if fy else []) + ([f"повторных {ry}"] if ry else [])
+        out.append(f"  {_who(s, tab_urls, short=True)}: " + ", ".join(parts))
+    if silent:
+        out.append(f"Без действий, {len(silent)}: {', '.join(silent)}")
+        if any(x.endswith("*") for x in silent):
+            out.append("* вкладка пустая")
 
     active_tot = sum(len(s.active) for s in stats)
     no_touch_tot = sum(len(s.no_touch) for s in stats)
     by_nt = sorted((s for s in stats if s.no_touch), key=lambda s: -len(s.no_touch))
-    out += ["", "<b>Фокус внимания по базе:</b>"]
+    out.append("")
     if by_nt:
-        top = [f"{_who(s, tab_urls, short=True)} ({len(s.no_touch)})" for s in by_nt[:5]]
-        rest = by_nt[5:]
-        if rest:
-            top.append(f"ещё {len(rest)} партн. ({sum(len(s.no_touch) for s in rest)})")
-        out.append(f"Просрочка / нет шага ({no_touch_tot} из {active_tot}): " + ", ".join(top))
+        top = ", ".join(f"{_who(s, tab_urls, short=True)} {len(s.no_touch)}" for s in by_nt[:3])
+        out.append(f"Просрочен шаг у <b>{no_touch_tot}</b> клиентов из {active_tot}: {top}"
+                   + (f", ещё {len(by_nt) - 3} партн." if len(by_nt) > 3 else ""))
     else:
-        out.append("Просрочка / нет шага: 0 (у всех клиентов шаг в сроке)")
-
-    far_tot = sum(len(s.far_touch) for s in stats)
+        out.append("Просроченных шагов нет: у всех клиентов шаг в сроке")
     by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
     if by_far:
-        top_far = [f"{_who(s, tab_urls, short=True)} ({len(s.far_touch)})" for s in by_far[:5]]
-        rest_far = by_far[5:]
-        if rest_far:
-            top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
-        out.append(f"Отодвинуты >14 дн. (фиолетовые, {far_tot}): " + ", ".join(top_far))
-
-    if silent:
-        out += ["", f"<b>Пока без обновлений за вчера ({len(silent)}):</b> {', '.join(silent)}"]
-
-    empty = [_who(s, tab_urls, short=True) for s in stats if not s.active and not s.closed]
-    if empty:
-        out.append(f"<b>Вкладки без внесённых лидов ({len(empty)}):</b> {', '.join(empty)}")
+        out.append(f"Отодвинуты дальше 14 дней, {sum(len(s.far_touch) for s in stats)}: "
+                   + ", ".join(f"{_who(s, tab_urls, short=True)} {len(s.far_touch)}" for s in by_far[:3]))
 
     for err in errors or []:
         out += ["", f"Ошибка: {_e(err)}"]
-    if sheet_url:
-        out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
-    out += _money_link(money_url)
+    links = ([f'<a href="{sheet_url}">Воронка</a>'] if sheet_url else []) \
+        + ([f'<a href="{html.escape(money_url)}">Деньги</a>'] if money_url else [])
+    if links:
+        out += ["", " · ".join(links)]
     return "\n".join(out)
 
 
