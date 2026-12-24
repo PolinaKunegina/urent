@@ -656,7 +656,8 @@ async def _build_morning_text(ctx, net) -> str:
     from .onboarding import SANDBOX_DAYS, due_for_promotion
     money_items, _, _, _ = await _load_money_snapshot(ctx, net.today)
     tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
-    text = render_managers_morning(net.reporting, tabs_by_name, net.today, money_items, net.main_url(), net.errors)
+    text = render_managers_morning(net.reporting, tabs_by_name, net.today, money_items, net.main_url(), net.errors,
+                                   tab_urls=_tab_urls(net), money_url=await _money_url(ctx))
     due = [x for b in net.books if b.sandbox for x in due_for_promotion(b.directory, net.today)]
     if due:
         text += (f"\n\n🌱 <b>{SANDBOX_DAYS} дней в песочнице — пора переводить в основную таблицу</b>\n"
@@ -724,6 +725,17 @@ async def _refresh_week_sheet(ctx, net) -> None:
         log.exception("Не удалось записать лист плана и факта недели")
 
 
+def _tab_urls(net) -> dict[str, str]:
+    """ФИО → ссылка на вкладку партнёра, для отчётов руководителям."""
+    return {s.name: net.tab_url(s.name) for s in net.reporting}
+
+
+async def _money_url(ctx) -> str:
+    """Ссылка на таблицу «Деньги»: ею заканчивается каждый отчёт руководителям."""
+    money_id = await asyncio.to_thread(_setting, ctx, "money_sheet")
+    return f"https://docs.google.com/spreadsheets/d/{money_id}/edit" if money_id else ""
+
+
 def _week_plans(ctx, net, start, money_items) -> dict:
     """Планы недели: сданные через /plan, а где их нет, посчитанные из своей цели месяца на вкладке."""
     from .results import week_plans
@@ -764,7 +776,7 @@ async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_manager(ctx, update):
         return await _deny(update)
     await update.effective_message.reply_text("Собираю итоги недели (Сб-Пт)...")
-    net = await _network(ctx, with_gids=False)
+    net = await _network(ctx)
     start, end = sat_fri_week(net.today)
     nxt_start, _ = next_sat_fri_week(net.today)
     money_items, unmatched, tree, _ = await _load_money_snapshot(ctx, net.today)
@@ -775,7 +787,8 @@ async def cmd_week(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
                                   net.main_url(), money_items=money_items, today=net.today,
-                                  transfers=await _load_transfers(ctx, net.today))
+                                  transfers=await _load_transfers(ctx, net.today),
+                                  tab_urls=_tab_urls(net), money_url=await _money_url(ctx))
     await _send(ctx, update.effective_chat.id, text)
 
 
@@ -807,7 +820,7 @@ async def _build_plan_all(ctx: ContextTypes.DEFAULT_TYPE, mode: str) -> tuple[st
     plans = _week_plans(ctx, net, start, money_items if start <= net.today else None)
     text = render_plans_all(net.reporting, tabs_by_name, start, end, net.today, plans, turnovers,
                             tab_urls={s.name: net.tab_url(s.name) for s in net.reporting},
-                            report_url=net.summary_url())
+                            report_url=net.summary_url(), money_url=await _money_url(ctx))
     labels = {"prev": "Прошлая неделя", "cur": "Сегодня", "next": "Планы на следующую"}
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(labels[m], callback_data=f"planall:{m}")
                                     for m in ("prev", "cur", "next") if m != mode]])
@@ -1428,7 +1441,8 @@ async def job_weekly(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     nxt_plans = {p["partner"]: p for p in store.get_weekly_plans(nxt_start.isoformat())}
     text = render_managers_weekly(net.reporting, tabs_by_name, start, end, turnovers, cur_plans, nxt_plans,
                                   net.main_url(), money_items=money_items, today=net.today,
-                                  transfers=await _load_transfers(ctx, net.today))
+                                  transfers=await _load_transfers(ctx, net.today),
+                                  tab_urls=_tab_urls(net), money_url=await _money_url(ctx))
     for chat_id in _manager_ids(ctx)[0]:
         try:
             await _send(ctx, chat_id, text)

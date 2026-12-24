@@ -407,6 +407,14 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         else:
             out.append(f"4. Продажи в сетке: <b>{_plan_vs_fact(0, p_net_tot, rub=True) if p_net_tot else '0'}</b>")
 
+    month = []
+    for k, title, _ in RESULT_CATS:               # цель и факт месяца из блока «Мой месяц» на вкладке
+        g, f = int(s.goals.get(k) or 0), int(s.results.get(k) or 0)
+        if g or f:
+            month.append(f"  - {_e(title)}: {_plan_vs_fact(f, g) if g else f}")
+    if month:
+        out += ["", "<b>Месяц (цель и факт):</b>", *month]
+
     hours = period_hours(tab, start, end) if (tab and tab.days) else s.week
     if hours and sum(hours.values()) > 0:
         out.append(f"Время за неделю: {_hours_line(hours)} ч")
@@ -462,9 +470,19 @@ def _short_name(full_name: str) -> str:
     return f"{parts[0]} {parts[1][0]}." if len(parts) >= 2 else clean
 
 
+def _who(s: PartnerStats, urls: dict[str, str] | None, short: bool = False) -> str:
+    """ФИО партнёра ссылкой на его вкладку (если ссылка известна). Уже экранировано."""
+    return _link(_e(_short_name(s.label) if short else s.label), (urls or {}).get(s.name, ""))
+
+
+def _money_link(money_url: str) -> list[str]:
+    return [f'<a href="{html.escape(money_url)}">Открыть таблицу «Деньги»</a>'] if money_url else []
+
+
 def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
                             today: date, money_items: list[list],
-                            sheet_url: str = "", errors: list[str] | None = None) -> str:
+                            sheet_url: str = "", errors: list[str] | None = None,
+                            tab_urls: dict[str, str] | None = None, money_url: str = "") -> str:
     """Компактная утренняя сводка руководителям (влезает в 1 экран телефона, без списков имён клиентов)."""
     y = today - timedelta(days=1)
     w_start, w_end = sat_fri_week(y)
@@ -486,7 +504,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         if fy or ry or t_y.personal_count or has_hours:
             worked.append((s, fy, ry, t_y, has_hours))
         else:
-            silent.append(_short_name(s.label))
+            silent.append(_who(s, tab_urls, short=True))
 
     _, y_sales_cnt, y_sales_sum = _aggregate_network_products(money_items, p_set, y, y)
     w_prod_lines, w_sales_cnt, w_sales_sum = _aggregate_network_products(money_items, p_set, w_start, y)
@@ -510,7 +528,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
                 parts.append(f"продаж: {t_y.personal_count} ({fmt_rub(t_y.personal_total)})")
             if has_hours:
                 parts.append(f"время: {_hours_line(s.yesterday_fact)} ч")
-            out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
+            out.append(f"  - <b>{_who(s, tab_urls)}</b>: " + " | ".join(parts))
     else:
         out.append("  за вчера касаний и продаж ещё не вносили")
 
@@ -519,7 +537,7 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     by_nt = sorted((s for s in stats if s.no_touch), key=lambda s: -len(s.no_touch))
     out += ["", "<b>Фокус внимания по базе:</b>"]
     if by_nt:
-        top = [f"{_e(_short_name(s.label))} ({len(s.no_touch)})" for s in by_nt[:5]]
+        top = [f"{_who(s, tab_urls, short=True)} ({len(s.no_touch)})" for s in by_nt[:5]]
         rest = by_nt[5:]
         if rest:
             top.append(f"ещё {len(rest)} партн. ({sum(len(s.no_touch) for s in rest)})")
@@ -530,23 +548,24 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     far_tot = sum(len(s.far_touch) for s in stats)
     by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
     if by_far:
-        top_far = [f"{_e(_short_name(s.label))} ({len(s.far_touch)})" for s in by_far[:5]]
+        top_far = [f"{_who(s, tab_urls, short=True)} ({len(s.far_touch)})" for s in by_far[:5]]
         rest_far = by_far[5:]
         if rest_far:
             top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
         out.append(f"Отодвинуты >14 дн. (фиолетовые, {far_tot}): " + ", ".join(top_far))
 
     if silent:
-        out += ["", f"<b>Пока без обновлений за вчера ({len(silent)}):</b> {_e(', '.join(silent))}"]
+        out += ["", f"<b>Пока без обновлений за вчера ({len(silent)}):</b> {', '.join(silent)}"]
 
-    empty = [_short_name(s.label) for s in stats if not s.active and not s.closed]
+    empty = [_who(s, tab_urls, short=True) for s in stats if not s.active and not s.closed]
     if empty:
-        out.append(f"<b>Вкладки без внесённых лидов ({len(empty)}):</b> {_e(', '.join(empty))}")
+        out.append(f"<b>Вкладки без внесённых лидов ({len(empty)}):</b> {', '.join(empty)}")
 
     for err in errors or []:
         out += ["", f"Ошибка: {_e(err)}"]
     if sheet_url:
         out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
+    out += _money_link(money_url)
     return "\n".join(out)
 
 
@@ -558,7 +577,8 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
                            sheet_url: str = "",
                            money_items: list[list] | None = None,
                            today: date | None = None,
-                           transfers: list[list] | None = None) -> str:
+                           transfers: list[list] | None = None,
+                           tab_urls: dict[str, str] | None = None, money_url: str = "") -> str:
     """Компактная недельная сводка руководителям за неделю Сб-Пт.
 
     Рядом с фактом стрелка к прошлой неделе: в пятницу неделя к неделе, раньше (команда /week)
@@ -596,9 +616,9 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
         tot_sales_cnt += p_cnt
         tot_sales_sum += p_sum
         if s.name not in next_plans_by_partner:
-            not_filled_plan.append(_short_name(s.label))
+            not_filled_plan.append(_who(s, tab_urls, short=True))
         if f_n == 0 and r_n == 0 and p_cnt == 0 and not (t and t.network_total > 0):
-            not_filled_table.append(_short_name(s.label))
+            not_filled_table.append(_who(s, tab_urls, short=True))
         else:
             active_rows.append((s, f_n, r_n, t, plans_by_partner.get(s.name)))
 
@@ -643,25 +663,26 @@ def render_managers_weekly(stats: list[PartnerStats], tabs_by_name: dict[str, Pa
                 parts.append(f"сетка: {fmt_rub(t.network_total)}")
             if s.week and sum(s.week.values()) > 0:
                 parts.append(f"время: {_hours_line(s.week)} ч")
-            out.append(f"  - <b>{_e(s.label)}</b>: " + " | ".join(parts))
+            out.append(f"  - <b>{_who(s, tab_urls)}</b>: " + " | ".join(parts))
     else:
         out.append("  за неделю касаний и продаж ещё не вносили")
 
     out += ["", "<b>Кому нужна поддержка к понедельнику:</b>"]
     out.append(f"Пока без обновлений в таблице ({len(not_filled_table)}): " +
-               (_e(", ".join(not_filled_table)) if not_filled_table else "все обновили"))
+               (", ".join(not_filled_table) if not_filled_table else "все обновили"))
     out.append(f"Ожидают постановки плана на новую неделю ({len(not_filled_plan)}): " +
-               (_e(", ".join(not_filled_plan)) if not_filled_plan else "все сдали"))
+               (", ".join(not_filled_plan) if not_filled_plan else "все сдали"))
     far_tot = sum(len(s.far_touch) for s in stats)
     by_far = sorted((s for s in stats if s.far_touch), key=lambda s: -len(s.far_touch))
     if by_far:
-        top_far = [f"{_e(_short_name(s.label))} ({len(s.far_touch)})" for s in by_far[:5]]
+        top_far = [f"{_who(s, tab_urls, short=True)} ({len(s.far_touch)})" for s in by_far[:5]]
         rest_far = by_far[5:]
         if rest_far:
             top_far.append(f"ещё {len(rest_far)} партн. ({sum(len(s.far_touch) for s in rest_far)})")
         out.append(f"Отодвинуты >14 дн. (фиолетовые, {far_tot}): " + ", ".join(top_far))
     if sheet_url:
         out += ["", f'<a href="{sheet_url}">Открыть таблицу «Воронка»</a>']
+    out += _money_link(money_url)
     return "\n".join(out)
 
 
@@ -705,7 +726,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
                      start: date, end: date, today: date,
                      plans_by_partner: dict[str, dict] | None = None,
                      turnovers: dict[str, TurnoverSummary] | None = None,
-                     tab_urls: dict[str, str] | None = None, report_url: str = "") -> str:
+                     tab_urls: dict[str, str] | None = None, report_url: str = "", money_url: str = "") -> str:
     """Планы всех партнёров на неделю Сб-Пт одним сообщением.
 
     Неделя ещё не началась: только планы. Текущая: сверка плана с фактом на сегодня, цвет с поправкой
@@ -856,6 +877,8 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
                      "с именем и цвет считаются только по оплаченным продажам.")
     if notes:
         out += ["", f"<i>{' '.join(notes)}</i>"]
+    if money_url:
+        out += ["", *_money_link(money_url)]
     return "\n".join(out)
 
 

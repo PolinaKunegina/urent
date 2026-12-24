@@ -139,6 +139,18 @@ def test_turnover_and_reports():
         next_plans_by_partner={"Петрова Анна": {"partner": "Петрова Анна"}},
         money_items=money_items,
     )
+    linked = render_managers_weekly(
+        [st_anna, st_orlov], {"Петрова Анна": tab_anna, "Орлов Пётр": tab_orlov}, start, end,
+        {"Петрова Анна": t_anna}, tab_urls={"Петрова Анна": "https://x/anna", "Орлов Пётр": "https://x/orlov"},
+        money_url="https://x/money")
+    assert '<b><a href="https://x/anna">Петрова Анна</a></b>' in linked            # каждое ФИО ведёт на вкладку
+    assert '<a href="https://x/orlov">Орлов П.</a>' in linked
+    assert linked.endswith('<a href="https://x/money">Открыть таблицу «Деньги»</a>')
+    st_anna.goals, st_anna.results = {"leads": 10, "c5000": 4}, {"leads": 8, "rep": 3}
+    both = render_partner_weekly(st_anna, tab_anna, start, end, t_anna)
+    assert "<b>Месяц (цель и факт):</b>" in both and "  - Первый контакт: 8 (план: 10, выполнено 80%)" in both
+    assert "  - Повторное касание: 3" in both and "  - Трек КЛУ: 0 (план: 4, выполнено 0%)" in both
+    st_anna.goals, st_anna.results = {}, {}
     assert "По продуктам за неделю:" in mgr
     assert "Трек КЛУ" in mgr and "Книга ЛУ" not in mgr      # одно название, как бы продукт ни звался в кассе
     assert "Ожидают постановки плана на новую неделю (1): Орлов П." in mgr
@@ -400,6 +412,8 @@ def test_plans_all_reconciliation_and_next_week():
     assert "⚪ <b>Без плана · 1</b>" in cur
     assert '<a href="https://x/orlov">Орлов П.</a>: 1-й контакт 0/1 · повт. 0/0' in cur   # плана нет: 0/факт
     assert "Цифры идут как план/факт" in cur
+    assert render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn,
+                            money_url="https://x/money").endswith('<a href="https://x/money">Открыть таблицу «Деньги»</a>')
     assert "—" not in cur
     # без ссылок текст остаётся тем же, только без тегов <a>
     plain = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
