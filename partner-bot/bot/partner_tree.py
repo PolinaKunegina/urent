@@ -568,7 +568,8 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
            f"💳 Касса вчера: <b>{fmt_rub(c_y['total'])}</b>" + (f" · {products(y, y)}" if products(y, y) else ""),
            f"💳 Касса за неделю: <b>{fmt_rub(c_w['total'])}</b>{_was(c_w['total'], c_p['total'], rub=True)}"]
     if c_y["fees"][0] or c_w["fees"][0]:
-        out.append(f"🎟 Регистрации на встречи (оргвзносы): вчера <b>{c_y['fees'][0]}</b>, за неделю {c_w['fees'][0]}")
+        out.append(f"🎟 Регистрации на встречи (оргвзносы): вчера <b>{c_y['fees'][0]}</b> на {fmt_rub(c_y['fees'][1])}, "
+                   f"за неделю {c_w['fees'][0]} на {fmt_rub(c_w['fees'][1])}")
 
     own = [s for s in stats if s.name in plans and plans[s.name].get("source") != "month"]
     from_goal = [s for s in stats if s.name in plans and plans[s.name].get("source") == "month"]
