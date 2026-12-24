@@ -132,8 +132,8 @@ def test_author_lookup_and_reply_text():
     assert find_partner(d, "", "Пётр Орлов").name == "Орлов Пётр"          # порядок имени и фамилии не важен
     assert find_partner(d, "stranger", "Иван Гость") is None
     text = describe_plan(parse_chat_plan(FREE_NUMBERED, MONDAY, PRODUCTS))
-    assert "первые касания: <b>10</b>" in text and "повторные касания: <b>10</b>" in text
-    assert "личные продажи: <b>3 шт</b> (Книга ЛУ 3) на 15 000 ₽" in text and "—" not in text
+    assert "Первый контакт: <b>10</b>" in text and "Повторное касание: <b>10</b>" in text
+    assert "личные продажи: <b>3 шт</b> (Трек КЛУ 3) на 15 000 ₽" in text and "—" not in text
 
 
 def test_plan_from_chat_is_marked_in_plan_all_and_on_the_sheet():
@@ -148,7 +148,7 @@ def test_plan_from_chat_is_marked_in_plan_all_and_on_the_sheet():
     cur = render_plans_all(stats, {"Петрова Анна": tab}, date(2026, 12, 19), date(2026, 12, 25),
                            date(2026, 12, 22), {"Петрова Анна": plan})
     assert "<b>Петрова Анна</b> · 0% · план из чата" in cur
-    assert "привл. <b>10/0</b> · прогрев <b>10/0</b> · продажи <b>3/0</b>" in cur
+    assert "1-й контакт <b>10/0</b> (0%) · повт. <b>10/0</b> (0%)" in cur and "Трек КЛУ <b>3/0</b> (0%)" in cur
     assert "план из чата" not in render_plans_all(stats, {"Петрова Анна": tab}, date(2026, 12, 19),
                                                   date(2026, 12, 25), date(2026, 12, 22),
                                                   {"Петрова Анна": dict(plan, source="bot")})

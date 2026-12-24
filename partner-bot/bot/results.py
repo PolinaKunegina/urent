@@ -1,5 +1,7 @@
-"""Результаты месяца: бот засчитывает смену статуса клиента (стал партнёром, оплатил 95/240,
-интенсив 5000) и пишет счётчики в блок «Мой месяц» на вкладке партнёра.
+"""Результаты месяца для блока «Мой месяц» на вкладке партнёра: касания из истории, продажи из кассы.
+
+Смена статуса клиента (оплатил 95, купил книгу) тоже запоминается, но в блок идёт, только если
+таблица «Деньги» не подключена: план по продажам закрывает оплата, а не отметка.
 
 В первый раз бот только запоминает статусы (то, что было до запуска, не засчитывается).
 Первого числа цели прошлого месяца уходят в архив бота, а строка целей очищается.
@@ -10,7 +12,9 @@ import logging
 from datetime import date
 
 from .store import Store
-from .workbook import MONTHS_NOM, RESULT_CATS, PartnerTab, col_letter, result_cats
+from .funnel import step_of
+from .workbook import (MONTHS_NOM, RESULT_CATS, SALE_CATS, PartnerTab, col_letter, month_result_row,
+                       new_leads_in_month, result_cats)
 
 log = logging.getLogger(__name__)
 
@@ -53,33 +57,57 @@ def track(store: Store, book: str, tabs: list[PartnerTab], today: date) -> list[
     return new
 
 
-def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: date) -> None:
-    """Переносит счётчики в блок «Мой месяц»; в новом месяце архивирует и очищает цели."""
+def cash_counts(money_items: list[list], tabs: list[PartnerTab], today: date) -> dict[tuple[str, str], int]:
+    """Продажи месяца по шагам воронки: {(вкладка, шаг): штук}. Только оплаты из кассы."""
+    from .partner_tree import _aggregate_sales
+    out: dict[tuple[str, str], int] = {}
+    for t in tabs:
+        lines, _, _ = _aggregate_sales(money_items[1:], {t.name.lower()}, today.replace(day=1), today)
+        for ln in lines:
+            step = step_of(ln.product, ln.unit_price)
+            if step:
+                out[(t.name, step)] = out.get((t.name, step), 0) + ln.count
+    return out
+
+
+def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: date,
+                money_items: list[list] | None = None) -> None:
+    """Переносит счётчики в блок «Мой месяц»; в новом месяце архивирует и очищает цели.
+
+    money_items: строки кассы с заголовком. None: «Деньги» не подключены, продажи берём из статусов.
+    Пустой список: касса сейчас не прочиталась, цифры продаж на вкладках остаются прежними."""
     month = today.strftime("%Y-%m")
     last = store.get_setting(f"goals_month:{book}")
     rollover = last is not None and last != month
     if rollover:
         store.archive_goals(book, last, [(t.name, k, t.goals.get(k, 0), t.results.get(k, 0))
                                          for t in tabs for k, _, _ in RESULT_CATS])
-    counts = store.month_results(book, month)
-    from .workbook import new_leads_in_month
+    from .partner_tree import count_touches
+    if money_items is None:
+        counts = store.month_results(book, month)
+    elif money_items:
+        counts = cash_counts(money_items, tabs, today)
+    else:
+        counts = {} if rollover else {(t.name, k): t.results.get(k, 0) for t in tabs for k in SALE_CATS}
     for t in tabs:
         counts[(t.name, "leads")] = new_leads_in_month(t, today)
+        counts[(t.name, "rep")] = count_touches(t, today.replace(day=1), today)[1]
     data = []
+    sep = sheet.sep()
     for t in tabs:
-        if t.month_col is None:
+        if t.month_col is None or not t.month_ok:     # блок ещё не собран под новые подписи: это сделает sync
             continue
         c0 = t.month_col
         data.append({"range": f"'{t.name}'!{col_letter(c0)}1",
                      "values": [[f"Мой месяц: {MONTHS_NOM[today.month - 1]}"]]})
-        data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + len(RESULT_CATS))}3",
-                     "values": [[counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS]]})
+        data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + len(RESULT_CATS))}3",
+                     "values": [month_result_row({k: counts.get((t.name, k), 0) for k, _, _ in RESULT_CATS}, c0, sep)]})
         if rollover:
             data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}2:{col_letter(c0 + len(RESULT_CATS))}2",
                          "values": [[""] * len(RESULT_CATS)]})
     if data:
         r = sheet.s.post(f"https://sheets.googleapis.com/v4/spreadsheets/{sheet.id}/values:batchUpdate",
-                         json={"valueInputOption": "RAW", "data": data}, timeout=60)
+                         json={"valueInputOption": "USER_ENTERED", "data": data}, timeout=60)
         r.raise_for_status()
     store.set_setting(f"goals_month:{book}", month)
     for t in tabs:                   # чтобы отчёты сразу видели свежие цифры

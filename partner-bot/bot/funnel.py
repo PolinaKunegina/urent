@@ -1,0 +1,88 @@
+"""Шаги воронки: единые названия продуктов и конверсия по каждому шагу.
+
+Один и тот же продукт в кассе, в справочнике «Продукты» и в планах зовётся по-разному. Здесь он сводится
+к одному названию, чтобы план и факт сравнивались между собой, а люди видели одинаковые подписи
+в боте, на своей вкладке и в листе недели.
+
+Конверсия шага это факт к плану. Выполнение общего плана считается только по реальным продажам:
+касания в него не входят, поэтому при плане 3 продажи и нуле оплат выходит 0%.
+"""
+from __future__ import annotations
+
+import re
+
+FIRST, REPEAT, TOTAL = "Первый контакт", "Повторное касание", "Выполнение общее плана"
+# ключи те же, что у блока «Мой месяц» (workbook.RESULT_CATS)
+KLU, PROF, LICENSE, BIG = "c5000", "c95", "c125", "c240"
+STEP_TITLES = {KLU: "Трек КЛУ", PROF: "Профессия 95", LICENSE: "Лицензия 125", BIG: "Пакет 280 и выше"}
+SALE_STEPS = list(STEP_TITLES)
+STEP_PRICES = {KLU: 5000.0, PROF: 95000.0, LICENSE: 125000.0}
+LICENSE_FROM = 110_000      # в кассе оба продукта зовутся «Ментор»: 95 и 125 различаем по сумме
+
+
+def step_of(product: str, price: float | None = 0) -> str | None:
+    """К какому шагу воронки относится продукт; None, если он не из воронки (баня, подписка, оргвзнос)."""
+    n = (product or "").lower().replace("ё", "е")
+    if re.search(r"оргвзнос|орг\. ?взнос|организацион", n):
+        return None
+    if re.search(r"\bклу\b|книг|игра в себя", n):
+        return KLU
+    if "лиценз" in n:
+        return LICENSE
+    if re.search(r"\bпрофесси", n):
+        return PROF
+    if re.search(r"старш\w* ментор|ведущ\w* ментор|пакет 280", n):
+        return BIG
+    if re.search(r"\bментор|пакет партнера", n):
+        return LICENSE if (price or 0) >= LICENSE_FROM else PROF
+    return None
+
+
+def title_of(product: str, price: float | None = 0) -> str:
+    """Единое название. Старшие пакеты и всё, что не из воронки, остаются под своим именем."""
+    step = step_of(product, price)
+    return STEP_TITLES[step] if step and step != BIG else product
+
+
+def plan_products(visible: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """Список продуктов для /plan: сначала шаги воронки, потом остальное из справочника."""
+    klu = next((price for name, price in visible if step_of(name, price) == KLU and price), STEP_PRICES[KLU])
+    steps = [(STEP_TITLES[KLU], klu), (STEP_TITLES[PROF], STEP_PRICES[PROF]),
+             (STEP_TITLES[LICENSE], STEP_PRICES[LICENSE])]
+    return steps + [(n, p) for n, p in visible if step_of(n, p) not in (KLU, PROF, LICENSE)]
+
+
+def percent(fact: float, plan: float | None) -> str:
+    """«80%»; пусто, когда плана нет: делить не на что."""
+    return f"{round(100 * fact / plan)}%" if plan else ""
+
+
+def _planned(items: list[dict] | None) -> list[tuple[str | None, str, int]]:
+    out = []
+    for x in items or []:
+        n, price = int(x.get("count") or 0), float(x.get("price") or 0)
+        if n > 0:
+            name = str(x.get("product") or "")
+            out.append((step_of(name, price), title_of(name, price), n))
+    return out
+
+
+def sales_by_step(plan_items: list[dict] | None, lines: list) -> tuple[list[tuple[str, int, int]], int, int]:
+    """План и факт продаж: ([(название, план, факт)], план всего, факт всего).
+
+    lines: SaleLine из кассы. Факт это продажи шагов воронки; прочие продукты (баня, киноразбор) идут
+    в зачёт, только если партнёр сам поставил их в план. Иначе билет на встречу закрывал бы план по треку."""
+    plan: dict[str, int] = {}
+    fact: dict[str, int] = {}
+    for step, title, n in _planned(plan_items):
+        key = STEP_TITLES[step] if step else title
+        plan[key] = plan.get(key, 0) + n
+    for ln in lines or []:
+        step = step_of(ln.product, ln.unit_price)
+        key = STEP_TITLES[step] if step else ln.product
+        if step or key in plan:
+            fact[key] = fact.get(key, 0) + ln.count
+    order = [t for t in STEP_TITLES.values() if t in plan or t in fact]
+    order += [t for t in plan if t not in order]
+    rows = [(t, plan.get(t, 0), fact.get(t, 0)) for t in order]
+    return rows, sum(plan.values()), sum(fact.values())

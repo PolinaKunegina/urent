@@ -20,6 +20,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
                           MessageHandler, TypeHandler, filters)
 
 from .config import Config, load_config
+from .funnel import plan_products
 from .network import (e, needs_evening_ping, render_evening_chat, render_partner_status,
                       split_message, split_rich)
 from .onboarding import OnboardingError, add_partner, clean_name, give_access, parse_email, promote
@@ -735,7 +736,7 @@ async def _plan_context(ctx, username: str) -> dict | None:
         "partner": partner.name,
         "today": net.today,
         "tab": tab,
-        "products": visible or DEFAULT_PRODUCTS,
+        "products": plan_products(visible or DEFAULT_PRODUCTS),
         "downline": tree.downline(partner.name),
         "store": _store(ctx),
         "tz": _cfg(ctx).tz,
@@ -1495,7 +1496,7 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             log.exception("Не удалось написать партнёру %s", s.name)
 
 
-def _track_results(cfg: Config, store: Store, net) -> None:
+def _track_results(cfg: Config, store: Store, net, money_items: list | None = None) -> None:
     from .results import track, write_month
     from .setup_sheet import Sheet
     from .sheets import google_session
@@ -1504,11 +1505,11 @@ def _track_results(cfg: Config, store: Store, net) -> None:
         new = track(store, b.sheet_id, b.tabs, net.today)
         if new:
             log.info("Новые результаты: %s", new)
-        write_month(Sheet(session, b.sheet_id), store, b.sheet_id, b.tabs, net.today)
+        write_month(Sheet(session, b.sheet_id), store, b.sheet_id, b.tabs, net.today, money_items)
 
 
 async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Каждые 5 минут: смена статусов → результаты месяца в блоке «Мой месяц»."""
+    """Каждые 5 минут: касания и оплаты месяца → блок «Мой месяц»."""
     async with _SHEET_LOCK:
         await _job_results(ctx)
 
@@ -1516,7 +1517,10 @@ async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def _job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx, with_gids=False)
     try:
-        await asyncio.to_thread(_track_results, _cfg(ctx), _store(ctx), net)
+        money_items = None                       # «Деньги» не подключены: продажи считаем по статусам
+        if await asyncio.to_thread(_setting, ctx, "money_sheet"):
+            money_items = (await _load_money_snapshot(ctx, net.today))[0]
+        await asyncio.to_thread(_track_results, _cfg(ctx), _store(ctx), net, money_items)
     except Exception:
         log.exception("Не удалось посчитать результаты месяца")
 

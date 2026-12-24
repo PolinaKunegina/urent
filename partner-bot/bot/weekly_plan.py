@@ -13,6 +13,7 @@ from telegram.constants import ParseMode
 from telegram.ext import (CallbackQueryHandler, CommandHandler, ContextTypes,
                           ConversationHandler, MessageHandler, filters)
 
+from .funnel import FIRST, REPEAT, title_of
 from .partner_tree import (count_touches, fmt_rub, next_sat_fri_week,
                            planned_repeat_touches, sat_fri_week, week_label)
 from .workbook import col_letter
@@ -52,7 +53,7 @@ def format_sales_cell(items: list[dict]) -> str:
         cnt = int(it.get("count", 0))
         price = float(it.get("price", 0))
         tot = float(it.get("total", cnt * price))
-        parts.append(f"{it['product']}: {cnt} шт x {fmt_rub(price)} = {fmt_rub(tot)}")
+        parts.append(f"{title_of(it['product'], price)}: {cnt} шт x {fmt_rub(price)} = {fmt_rub(tot)}")
     return "; ".join(parts)
 
 
@@ -64,9 +65,9 @@ def aggregate_downline_plans(plans: list[dict], downline: list[str]) -> tuple[li
         if (p.get("partner") or "").lower() not in dset:
             continue
         for item in p.get("personal_sales") or []:
-            prod = str(item.get("product") or "").strip()
             cnt = int(item.get("count") or 0)
             price = float(item.get("price") or 0)
+            prod = title_of(str(item.get("product") or "").strip(), price)
             tot = float(item.get("total") or cnt * price)
             if not prod or cnt <= 0:
                 continue
@@ -87,8 +88,8 @@ def render_plan_message(plan: dict, has_network: bool = False) -> str:
         f"<b>План на неделю ({week_label(ws, we)})</b>",
         f"Партнёр: {_e(plan['partner'])}",
         "",
-        f"1. Первые касания с новыми лидами: <b>{int(plan.get('first_touches', 0))}</b>",
-        f"2. Повторные касания за неделю: <b>{int(plan.get('repeat_touches', 0))}</b>",
+        f"1. {FIRST}: <b>{int(plan.get('first_touches', 0))}</b>",
+        f"2. {REPEAT}: <b>{int(plan.get('repeat_touches', 0))}</b>",
     ]
     p_sales = plan.get("personal_sales") or []
     p_tot = float(plan.get("personal_total") or 0)
@@ -97,7 +98,7 @@ def render_plan_message(plan: dict, has_network: bool = False) -> str:
         out.append(f"3. План личных продаж: <b>{cnt} шт</b>")
         for it in p_sales:
             c, pr, t = int(it["count"]), float(it["price"]), float(it["total"])
-            out.append(f"  - {_e(it['product'])}: {c} шт по {fmt_rub(pr)} ({fmt_rub(t)})")
+            out.append(f"  - {_e(title_of(it['product'], pr))}: {c} шт по {fmt_rub(pr)} ({fmt_rub(t)})")
         out.append(f"   Общая сумма планируемых продаж: <b>{fmt_rub(p_tot)}</b>")
     else:
         out.append("3. План личных продаж: 0")
@@ -110,7 +111,7 @@ def render_plan_message(plan: dict, has_network: bool = False) -> str:
             out.append(f"4. План продаж в сетке: <b>{cnt} шт</b>")
             for it in n_sales:
                 c, pr, t = int(it["count"]), float(it["price"]), float(it["total"])
-                out.append(f"  - {_e(it['product'])}: {c} шт ({fmt_rub(t)})")
+                out.append(f"  - {_e(title_of(it['product'], pr))}: {c} шт ({fmt_rub(t)})")
             out.append(f"   Сумма планируемых продаж в сетке: <b>{fmt_rub(n_tot)}</b>")
         else:
             out.append("4. План продаж в сетке: 0")

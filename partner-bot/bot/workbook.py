@@ -19,6 +19,7 @@ from datetime import date, timedelta
 
 from openpyxl import load_workbook
 
+from .funnel import FIRST, REPEAT, STEP_TITLES, TOTAL
 from .sheets import Lead, Touch, _clean, _norm, to_date
 
 # ---------- макет вкладки партнёра ----------
@@ -94,12 +95,18 @@ CLOSED_RE = r"оплатил 240|оплатил 280|оплатил 650|стал 
 
 # Блок «Мой месяц» (строки 1–3): цели вписывает партнёр, результаты считает бот по смене статусов
 RESULT_CATS = [   # (ключ, подпись, по какому статусу засчитывается; None — считается иначе)
-    ("leads", "Новые контакты", None),           # первое касание клиента в этом месяце
-    ("c95", "Партнёры 95", r"(?<!\d)95(?!\d)"),
-    ("c240", "Партнёры 280", r"(?<!\d)(?:240|280)(?!\d)"),     # ключ прежний: история результатов не теряется
-    ("c5000", "Маленький продукт", r"маленький продукт|купил продукт|книг|интенсив|5000"),   # любая покупка, кроме оргвзноса
+    ("leads", FIRST, None),                      # первое касание клиента в этом месяце
+    ("rep", REPEAT, None),                       # все следующие касания месяца
+    ("c5000", STEP_TITLES["c5000"], r"маленький продукт|купил продукт|книг|интенсив|5000"),
+    ("c95", STEP_TITLES["c95"], r"(?<!\d)95(?!\d)"),
+    ("c125", STEP_TITLES["c125"], r"(?<!\d)125(?!\d)"),
+    ("c240", STEP_TITLES["c240"], r"(?<!\d)(?:240|280)(?!\d)"),   # ключ прежний: история результатов не теряется
 ]
-MONTH_COL = 8                  # I: подписи блока; J..M — категории; N — % выполнения
+SALE_CATS = [k for k, _, rx in RESULT_CATS if rx]
+# подписи блока до 24.12.2026: цели из-под них переезжают в новые колонки
+OLD_CAT_TITLES = {"leads": ["новые контакты"], "c95": ["партнёры 95"], "c240": ["партнёры 280", "партнёры 240"],
+                  "c5000": ["маленький продукт"]}
+MONTH_COL = 8                  # I: подписи блока; J..O: шаги воронки; P: выполнение общего плана
 MONTHS_NOM = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь",
               "октябрь", "ноябрь", "декабрь"]
 
@@ -195,6 +202,12 @@ def _num(v) -> float | None:
         return None
 
 
+def _result_num(v) -> float | None:
+    """Факт из строки результатов: «8 · 80%» это 8."""
+    m = re.match(r"\s*(\d+(?:[.,]\d+)?)\s*(?:·|$)", str(v if v is not None else ""))
+    return _num(m.group(1)) if m else None
+
+
 def _flag(v) -> bool:
     """Галочка: True из выгрузки или «TRUE»/«ИСТИНА» текстом."""
     return v is True or str(v).strip().lower() in {"true", "истина", "1", "да", "✓", "✅"}
@@ -240,18 +253,22 @@ def _parse_month(tab: PartnerTab, top: list[tuple]) -> None:
                 tab.month_col = c
                 labels = {_norm(x): i for i, x in enumerate(row) if i > c and x not in (None, "")}
                 ok = True
+                old = any(_norm(x) in labels for xs in OLD_CAT_TITLES.values() for x in xs)
                 for k, (key, title, _) in enumerate(RESULT_CATS):
-                    col = labels.get(_norm(title), c + 1 + k)
+                    names = [title, *OLD_CAT_TITLES.get(key, [])]
+                    col = next((labels[_norm(x)] for x in names if _norm(x) in labels), None if old else c + 1 + k)
                     ok = ok and col == c + 1 + k and (not labels or _norm(title) in labels)   # подпись переименовали — пишем заново
+                    if col is None:              # прежний блок: такого шага в нём ещё не было
+                        continue
                     tab.month_cols[key] = col
                     get = lambda rr: top[rr][col] if rr < len(top) and col < len(top[rr]) else None
-                    g, res = _num(get(r + 1)), _num(get(r + 2))
+                    g, res = _num(get(r + 1)), _result_num(get(r + 2))
                     if g is not None:
                         tab.goals[key] = g
                     if res is not None:
                         tab.results[key] = res
-                done = labels.get("выполнено")
-                tab.month_ok = ok and done in (None, c + 1 + len(RESULT_CATS))
+                done = labels.get(_norm(TOTAL), labels.get("выполнено"))
+                tab.month_ok = ok and done in (None, c + 1 + len(RESULT_CATS)) and "выполнено" not in labels
                 tab.month_end = max([*tab.month_cols.values(), done or 0]) + 1
                 return
 
@@ -430,13 +447,29 @@ def header_protection_ranges(sheet_id: int, width: int) -> list[dict]:
     return [r(0, 1, 0, width), r(1, 2, 0, g0), r(1, 2, g1, width), r(2, HEADER_ROW, 0, width)]
 
 
-def month_block_values(today: date, sep: str = ";") -> list[list]:
+def month_result_row(results: dict, c0: int = MONTH_COL, sep: str = ";") -> list[str]:
+    """Строка результатов: «8 · 80%», факт и конверсия шага. Без цели только факт.
+
+    Процент считает сама таблица: вписали цель, и он сразу на месте. Последняя ячейка это выполнение
+    общего плана: продажи к цели по продажам, касания в него не входят."""
+    def cell(fact, col: int) -> str:
+        goal = f"{col_letter(col)}2"
+        fact = int(fact or 0)
+        return fx(f'={fact}&IF(N({goal})>0," · "&ROUND(100*{fact}/{goal})&"%","")', sep)
+    n = len(RESULT_CATS)
+    return [*[cell(results.get(k, 0), c0 + 1 + i) for i, (k, _, _) in enumerate(RESULT_CATS)],
+            cell(sum(int(results.get(k, 0) or 0) for k in SALE_CATS), c0 + 1 + n)]
+
+
+def month_block_values(today: date, sep: str = ";", goals: dict | None = None, results: dict | None = None,
+                       c0: int = MONTH_COL) -> list[list]:
     m = MONTHS_NOM[today.month - 1]
-    goal_l, goal_r = col_letter(MONTH_COL + 1), col_letter(MONTH_COL + len(RESULT_CATS))
-    pct = fx(f'=IF(SUM({goal_l}2:{goal_r}2)=0,"",SUM({goal_l}3:{goal_r}3)/SUM({goal_l}2:{goal_r}2))', sep)
-    return [[f"Мой месяц: {m}", *[t for _, t, _ in RESULT_CATS], "Выполнено"],
-            ["Цель (впишите)", *[""] * len(RESULT_CATS), ""],
-            ["Результат (сам)", *[0] * len(RESULT_CATS), pct]]
+    keys = [k for k, _, _ in RESULT_CATS]
+    sales = f"{col_letter(c0 + 1 + keys.index(SALE_CATS[0]))}2:{col_letter(c0 + 1 + keys.index(SALE_CATS[-1]))}2"
+    return [[f"Мой месяц: {m}", *[t for _, t, _ in RESULT_CATS], TOTAL],
+            ["Цель (впишите)", *[(goals or {}).get(k, "") for k in keys],
+             fx(f'=IF(SUM({sales})=0,"",SUM({sales}))', sep)],
+            ["Факт и конверсия", *month_result_row(results or {}, c0, sep)]]
 
 
 def month_block_requests(sheet_id: int) -> list[dict]:
@@ -462,10 +495,12 @@ def month_block_requests(sheet_id: int) -> list[dict]:
         cell(rng(2, 3, MONTH_COL + 1, MONTH_COL + n + 1), {"backgroundColor": FACT_BG, "horizontalAlignment": "CENTER",
                                                              "textFormat": {"bold": True, "fontSize": 11}},
              "userEnteredFormat(backgroundColor,horizontalAlignment,textFormat)"),
-        cell(rng(2, 3, MONTH_COL + n + 1, MONTH_COL + n + 2), {"numberFormat": {"type": "PERCENT", "pattern": "0%"},
-                                                                 "horizontalAlignment": "CENTER",
+        cell(rng(1, 3, MONTH_COL + n + 1, MONTH_COL + n + 2), {"horizontalAlignment": "CENTER",
+                                                                 "backgroundColor": MONTH_BG,
+                                                                 "numberFormat": {"type": "NUMBER", "pattern": "0"},
                                                                  "textFormat": {"bold": True, "fontSize": 11}},
-             "userEnteredFormat(numberFormat,horizontalAlignment,textFormat)"),
+             "userEnteredFormat(numberFormat,horizontalAlignment,backgroundColor,textFormat)"),
+        cell(rng(0, 1, MONTH_COL + 1, MONTH_COL + n + 2), {"wrapStrategy": "WRAP"}, "userEnteredFormat.wrapStrategy"),
         {"setDataValidation": {"range": rng(1, 2, MONTH_COL + 1, MONTH_COL + n + 1), "rule": {
             "condition": {"type": "NUMBER_GREATER_THAN_EQ", "values": [{"userEnteredValue": "0"}]},
             "inputMessage": "Сколько хотите за месяц — числом", "strict": True}}},

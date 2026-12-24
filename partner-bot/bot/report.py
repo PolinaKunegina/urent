@@ -248,7 +248,8 @@ def week_sheet(cfg: Config, net: Network, plans_by_partner: dict, money_items: l
     rows = week_sheet_rows(net.reporting, tabs_by_name, start, net.today, plans_by_partner, money_items, tree)
     title = [f"{week_label(start, end)}, день {(net.today - start).days + 1} из 7",
              f"Итоги недели: план и факт · обновлено {datetime.now(cfg.tz):%d.%m.%Y %H:%M} · «К прошлой» сравнивает "
-             "факт с теми же днями прошлой недели, число рядом это разница"]
+             "факт с теми же днями прошлой недели, число рядом это разница. Конверсия это факт к плану, у сети "
+             "по тем, кто сдал план. Общее выполнение только по оплатам в кассе"]
     write_week_sheet(session, main.sheet_id, WEEK_TAB, title, WEEK_COLUMNS, rows, WEEK_MAIN, after="Итоги недели")
 
 

@@ -296,7 +296,7 @@ def test_month_results(tmp_path):
     assert track(st, "B", [tab], TODAY) == []                     # повторно не засчитывает
     assert st.month_results("B", TODAY.strftime("%Y-%m")) == {("Петрова Анна", "c240"): 1,
                                                               ("Петрова Анна", "c5000"): 1}
-    assert month_line({"leads": 3, "c240": 2}, {"c240": 1}) == "новых контактов 0/3 · партнёры 280 1/2"
+    assert month_line({"leads": 3, "c240": 2}, {"c240": 1}) == "Первый контакт 0/3 (0%) · Пакет 280 и выше 1/2 (50%)"
 
 
 def test_month_block_parsed():
@@ -304,17 +304,22 @@ def test_month_block_parsed():
     wb = load_workbook(io.BytesIO(network_xlsx()))
     ws = wb["Петрова Анна"]
     assert ws.cell(row=1, column=9).value.startswith("Мой месяц")
-    for k, v in enumerate([3, 5, 2, 4]):
+    assert [ws.cell(row=1, column=10 + k).value for k in range(7)] == [
+        "Первый контакт", "Повторное касание", "Трек КЛУ", "Профессия 95", "Лицензия 125", "Пакет 280 и выше",
+        "Выполнение общее плана"]
+    for k, v in enumerate([3, 10, 4, 5, 1, 2]):
         ws.cell(row=2, column=10 + k, value=v)
-    for k, v in enumerate([1, 2, 0, 1]):
+    for k, v in enumerate(["1 · 33%", "8 · 80%", "1 · 25%", 2, "0 · 0%", 0]):      # факт с конверсией и просто число
         ws.cell(row=3, column=10 + k, value=v)
     buf = io.BytesIO()
     wb.save(buf)
     tab = next(t for t in parse_partner_tabs(buf.getvalue()) if t.name == "Петрова Анна")
-    assert tab.goals == {"leads": 3, "c95": 5, "c240": 2, "c5000": 4}
-    assert tab.results == {"leads": 1, "c95": 2, "c240": 0, "c5000": 1}
+    assert tab.month_ok
+    assert tab.goals == {"leads": 3, "rep": 10, "c5000": 4, "c95": 5, "c125": 1, "c240": 2}
+    assert tab.results == {"leads": 1, "rep": 8, "c5000": 1, "c95": 2, "c125": 0, "c240": 0}
     s = next(x for x in compute_network([tab], TODAY))
-    assert ("🎯 Месяц (факт/цель): новых контактов 1/3 · партнёры 95 2/5 · партнёры 280 0/2 · продукты 1/4"
+    assert ("🎯 Месяц (факт/цель): Первый контакт 1/3 (33%) · Повторное касание 8/10 (80%) · Трек КЛУ 1/4 (25%) · "
+            "Профессия 95 2/5 (40%) · Лицензия 125 0/1 (0%) · Пакет 280 и выше 0/2 (0%)"
             in render_partner_status(s, TODAY))
     from bot.workbook import new_leads_in_month
     assert new_leads_in_month(tab, TODAY) == 5     # клиенты Анны с первым касанием в ноябре
@@ -394,6 +399,10 @@ def test_expand_history_triples():
     assert "range=AG4" in json.dumps(sh.reqs, ensure_ascii=False)
 
 
+NEW_LABELS = ["Первый контакт", "Повторное касание", "Трек КЛУ", "Профессия 95", "Лицензия 125",
+              "Пакет 280 и выше", "Выполнение общее плана"]
+
+
 def test_month_block_repaired_after_column_insert():
     """Так выглядел блок после вставки колонки «Мин»: пустая колонка между 240 и продуктом."""
     from bot.setup_sheet import month_repair_requests
@@ -419,18 +428,19 @@ def test_month_block_repaired_after_column_insert():
     reqs = month_repair_requests(tab, 9, TODAY, ";", prot, 39)
     rows = {r["updateCells"]["start"]["rowIndex"]: [v.get("userEnteredValue", {}) for v in r["updateCells"]["rows"][0]["values"]]
             for r in reqs if "updateCells" in r and "start" in r["updateCells"]}
-    assert [v.get("stringValue") for v in rows[0]] == ["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95",
-                                                       "Партнёры 280", "Маленький продукт", "Выполнено"]
-    assert [v.get("numberValue") for v in rows[1][1:5]] == [3, 5, 2, 4]
-    assert rows[2][5]["formulaValue"] == '=IF(SUM(J2:M2)=0;"";SUM(J3:M3)/SUM(J2:M2))'
-    clear = next(r["updateCells"]["range"] for r in reqs if "updateCells" in r and "range" in r["updateCells"])
-    assert (clear["startColumnIndex"], clear["endColumnIndex"]) == (14, 15)        # старый «Выполнено» в O
+    assert [v.get("stringValue") for v in rows[0]] == ["Мой месяц: ноябрь", *NEW_LABELS]
+    # цели переехали под новые подписи; повторных касаний и лицензии в старом блоке не было
+    assert [v.get("numberValue") for v in rows[1][1:7]] == [3, None, 4, 5, None, 2]
+    assert rows[1][7]["formulaValue"] == '=IF(SUM(L2:O2)=0;"";SUM(L2:O2))'
+    # общее выполнение: только продажи к цели по продажам
+    assert rows[2][7]["formulaValue"] == '=0&IF(N(P2)>0;" · "&ROUND(100*0/P2)&"%";"")'
+    # новый блок шире старого: хвоста справа не остаётся
+    assert not any("range" in r["updateCells"] for r in reqs if "updateCells" in r)
     text = json.dumps(reqs)
     assert '"protectedRangeId": 1' in text and '"protectedRangeId": 2' not in text
     assert text.count("addProtectedRange") == 4
     # собранный блок читается как правильный
-    for i, v in enumerate(["Мой месяц: ноябрь", "Новые контакты", "Партнёры 95", "Партнёры 280",
-                           "Маленький продукт", "Выполнено", None]):
+    for i, v in enumerate(["Мой месяц: ноябрь", *NEW_LABELS]):
         ws.cell(1, 9 + i).value = v
     buf = io.BytesIO()
     wb.save(buf)

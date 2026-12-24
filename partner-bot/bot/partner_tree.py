@@ -9,6 +9,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from .funnel import (BIG, FIRST, KLU, LICENSE, PROF, REPEAT, STEP_TITLES, TOTAL, percent, sales_by_step,
+                     title_of)
 from .money import MATCHED, WHY_NO_PAYMENT, Cash, _day, _num
 from .network import HORIZON, PartnerStats, _hours_line, _next_touch, h
 from .workbook import (CLOSED_RE, COL_NEXT_DATE, EXCLUDED_RE, PROCESSES, RESULT_CATS, STAGE_MATCH, PartnerTab,
@@ -193,7 +195,8 @@ class TurnoverSummary:
 
 
 def _aggregate_sales(rows: list[list], partners_set: set[str], start: date, end: date) -> tuple[list[SaleLine], int, float]:
-    """rows: строки вида [date, partner, product, amount, ...] (без заголовка)."""
+    """rows: строки вида [date, partner, product, amount, ...] (без заголовка).
+    Продукты воронки собираются под единым названием, как бы они ни звались в кассе."""
     by_prod: dict[str, list[float]] = defaultdict(list)
     total_amount = 0.0
     total_count = 0
@@ -207,7 +210,7 @@ def _aggregate_sales(rows: list[list], partners_set: set[str], start: date, end:
             continue
         if prod.lower() == "оргвзнос":
             continue
-        by_prod[prod or "Без названия"].append(amount)
+        by_prod[title_of(prod, amount) or "Без названия"].append(amount)
         total_count += 1
         total_amount += amount
     lines = []
@@ -306,11 +309,13 @@ def _format_sales_lines(lines: list[SaleLine]) -> list[str]:
 
 
 def _plan_vs_fact(fact: int | float, planned: int | float | None, rub: bool = False) -> str:
+    """«8 (план: 10, выполнено 80%)»; без плана только факт, при нулевом плане без процента."""
     f_str = fmt_rub(fact) if rub else str(int(fact))
     if planned is None:
         return f_str
     p_str = fmt_rub(planned) if rub else str(int(planned))
-    return f"{f_str} (план: {p_str})"
+    pc = percent(fact, planned)
+    return f"{f_str} (план: {p_str}" + (f", выполнено {pc})" if pc else ")")
 
 
 def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
@@ -325,8 +330,8 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
         f"<b>Итоги дня · {today:%d.%m} ({_e(s.name)})</b>",
         f"Неделя: {week_label(w_start, w_end)}",
         "",
-        f"1. Новые лиды (1-е касание): <b>{first_d}</b> (за неделю: {first_w})",
-        f"2. Повторные касания: <b>{rep_d}</b> (за неделю: {rep_w})",
+        f"1. {FIRST}: <b>{first_d}</b> (за неделю: {first_w})",
+        f"2. {REPEAT}: <b>{rep_d}</b> (за неделю: {rep_w})",
     ]
     if turnover and turnover.personal_lines:
         out.append(f"3. Личные продажи за сегодня: <b>{turnover.personal_count} шт на {fmt_rub(turnover.personal_total)}</b>")
@@ -377,15 +382,22 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         f"<b>Недельный отчёт ({week_label(start, end)})</b>",
         f"Партнёр: {_e(s.name)}",
         "",
-        f"1. Первые касания с новыми лидами: <b>{_plan_vs_fact(first_w, p_first)}</b>",
-        f"2. Повторные касания за неделю: <b>{_plan_vs_fact(rep_w, p_rep)}</b>",
+        f"1. {FIRST}: <b>{_plan_vs_fact(first_w, p_first)}</b>",
+        f"2. {REPEAT}: <b>{_plan_vs_fact(rep_w, p_rep)}</b>",
     ]
+    steps, plan_cnt, fact_cnt = sales_by_step(plan.get("personal_sales") if plan else None,
+                                              turnover.personal_lines if turnover else [])
     if turnover and turnover.personal_lines:
         out.append(f"3. Личные продажи: <b>{turnover.personal_count} шт</b>")
         out += _format_sales_lines(turnover.personal_lines)
         out.append(f"   Общая сумма личных продаж: <b>{_plan_vs_fact(turnover.personal_total, p_pers_tot, rub=True)}</b>")
     else:
         out.append(f"3. Личные продажи: <b>{_plan_vs_fact(0, p_pers_tot, rub=True) if p_pers_tot else '0'}</b>")
+    if plan_cnt:                                  # конверсия по каждому продукту и общий план по оплатам
+        out.append("   План по продуктам:")
+        out += [f"  - {_e(t)}: {_plan_vs_fact(f, p)}" if p else f"  - {_e(t)}: {f} (в плане не было)"
+                for t, p, f in steps]
+        out.append(f"   {TOTAL}: <b>{percent(fact_cnt, plan_cnt)}</b> ({fact_cnt} из {plan_cnt} продаж)")
 
     if turnover and turnover.has_network:
         if turnover.network_lines:
@@ -664,7 +676,7 @@ def _sales_count(items: list[dict] | None) -> int:
 
 
 def _plan_products(items: list[dict] | None) -> str:
-    return ", ".join(f"{_e(x.get('product'))} {int(x.get('count') or 0)}"
+    return ", ".join(f"{_e(title_of(str(x.get('product') or ''), x.get('price')))} {int(x.get('count') or 0)}"
                      for x in items or [] if int(x.get("count") or 0) > 0)
 
 
@@ -720,18 +732,18 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
         tab = tabs_by_name.get(s.name)
         f_n, r_n = (0, 0) if future or not tab else count_touches(tab, start, fact_end)
         t = turnovers.get(s.name)
-        fact = {"first": f_n, "rep": r_n, "cnt": t.personal_count if t else 0,
+        pl = plans_by_partner.get(s.name)
+        steps, _, sold = sales_by_step(pl.get("personal_sales") if pl else None, t.personal_lines if t else [])
+        fact = {"first": f_n, "rep": r_n, "cnt": sold, "steps": steps,
                 "sum": t.personal_total if t else 0.0,
                 "ncnt": t.network_count if t else 0, "nsum": t.network_total if t else 0.0}
-        pl = plans_by_partner.get(s.name)
         if pl is None:
             no_plan.append((s, fact))
             continue
         plan = {"first": int(pl.get("first_touches") or 0), "rep": int(pl.get("repeat_touches") or 0),
                 "cnt": _sales_count(pl.get("personal_sales")), "sum": float(pl.get("personal_total") or 0),
                 "ncnt": _sales_count(pl.get("network_sales")), "nsum": float(pl.get("network_total") or 0)}
-        parts = [min(fact[k] / plan[k], 1.0) for k in ("first", "rep", "cnt") if plan[k]]
-        done = sum(parts) / len(parts) if parts else None
+        done = fact["cnt"] / plan["cnt"] if plan["cnt"] else None      # только продажи: касания план не закрывают
         rows.append((s, fact, plan, done, pl))
 
     tot_f = {k: sum(r[1][k] for r in rows) for k in ("first", "rep", "cnt", "sum")}
@@ -748,23 +760,32 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     out += ["", f"<b>Сеть</b> · план сдали {len(rows)} из {len(stats)}" + (f": {handed}" if handed else "")]
 
     if rows and future:
-        out += [f"Привлечение: <b>{tot_p['first']}</b> первых касаний",
-                f"Прогрев: <b>{tot_p['rep']}</b> повторных касаний",
-                f"Закрытие: <b>{tot_p['cnt']} шт</b> на <b>{fmt_rub(tot_p['sum'])}</b>"]
+        out += [f"{FIRST}: <b>{tot_p['first']}</b>",
+                f"{REPEAT}: <b>{tot_p['rep']}</b>",
+                f"Продажи: <b>{tot_p['cnt']} шт</b> на <b>{fmt_rub(tot_p['sum'])}</b>"]
     elif rows:
-        for title, k in (("Привлечение", "first"), ("Прогрев", "rep"), ("Закрытие", "cnt")):
-            pc = _pct(tot_f[k], tot_p[k])
-            light = _pace_light(min(tot_f[k] / tot_p[k], 1.0) if tot_p[k] else None, pace)
-            unit = " шт" if k == "cnt" else ""
-            out.append(f"{light} {title}: <b>{tot_f[k]} из {tot_p[k]}{unit}</b>" + (f" · {pc}%" if pc is not None else ""))
+        by_step: dict[str, list[int]] = {}
+        for r in rows:
+            for title, p, f in r[1]["steps"]:
+                cur = by_step.setdefault(title, [0, 0])
+                cur[0], cur[1] = cur[0] + p, cur[1] + f
+        order = [t for t in STEP_TITLES.values() if t in by_step] + [t for t in by_step if t not in STEP_TITLES.values()]
+        for title, p, f in [(FIRST, tot_p["first"], tot_f["first"]), (REPEAT, tot_p["rep"], tot_f["rep"]),
+                            *[(t, *by_step[t]) for t in order], (TOTAL, tot_p["cnt"], tot_f["cnt"])]:
+            pc = _pct(f, p)
+            out.append(f"{_pace_light(f / p if p else None, pace)} {_e(title)}: <b>{f} из {p}</b>"
+                       + (f" · {pc}%" if pc is not None else ""))
         pc = _pct(tot_f["sum"], tot_p["sum"])
         out.append(f"💰 Деньги: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
                    + (f" · {pc}%" if pc is not None else ""))
 
     def fact_line(fact, plan) -> str:
-        bits = [f"привл. <b>{plan['first']}/{fact['first']}</b>", f"прогрев <b>{plan['rep']}/{fact['rep']}</b>",
-                f"продажи <b>{plan['cnt']}/{fact['cnt']}</b>"]
-        line = " · ".join(bits)
+        def bit(title, p, f) -> str:
+            pc = percent(f, p)
+            return f"{title} <b>{p}/{f}</b>" + (f" ({pc})" if pc else "")
+        line = f"{bit('1-й контакт', plan['first'], fact['first'])} · {bit('повт.', plan['rep'], fact['rep'])}"
+        if fact["steps"]:
+            line += "\n     " + " · ".join(bit(_e(t), p, f) for t, p, f in fact["steps"])
         if plan["sum"] or fact["sum"]:
             line += f"\n     {_num_rub(fact['sum'])} из {fmt_rub(plan['sum'])}"
         if plan["ncnt"] or plan["nsum"] or fact["ncnt"]:
@@ -775,7 +796,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     if future:
         for s, fact, plan, done, pl in sorted(rows, key=lambda r: (-r[2]["sum"], r[0].name)):
             out += ["", f"<b>{who(s)}</b>{origin(pl)}",
-                    f"привл. <b>{plan['first']}</b> · прогрев <b>{plan['rep']}</b> · продажи <b>{plan['cnt']}</b>"
+                    f"1-й контакт <b>{plan['first']}</b> · повт. <b>{plan['rep']}</b> · продажи <b>{plan['cnt']}</b>"
                     + (f" на {fmt_rub(plan['sum'])}" if plan["sum"] else "")]
             if plan["cnt"]:
                 out.append(f"     {_plan_products(pl.get('personal_sales'))}")
@@ -783,7 +804,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
                 out.append(f"     сетка: {plan['ncnt']} шт на {fmt_rub(plan['nsum'])}")
     else:
         groups = [("🔴", "Отстают от плана"), ("🟡", "Идут медленнее плана"),
-                  ("🟢", "В графике" if current else "План выполнен"), ("⚪", "Нулевой план")]
+                  ("🟢", "В графике" if current else "План выполнен"), ("⚪", "Продаж в плане нет")]
         by_light: dict[str, list] = defaultdict(list)
         for r in rows:
             by_light[_pace_light(r[3], pace)].append(r)
@@ -802,7 +823,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
         quiet = []
         for s, fact in sorted(no_plan, key=lambda x: (-(x[1]["first"] + x[1]["rep"] + x[1]["cnt"]), x[0].name)):
             if not future and (fact["first"] or fact["rep"] or fact["cnt"]):
-                line = f"{who(s, short=True)}: привл. 0/{fact['first']} · прогрев 0/{fact['rep']}"
+                line = f"{who(s, short=True)}: 1-й контакт 0/{fact['first']} · повт. 0/{fact['rep']}"
                 if fact["cnt"]:
                     line += f" · продажи 0/{fact['cnt']} на {fmt_rub(fact['sum'])}"
                 out.append(line)
@@ -815,8 +836,8 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     if current and rows:
         notes.append(f"Цвет считает темп: к {day_n}-му дню недели ждём {round(pace * 100)}% плана.")
     if not future:
-        notes.append("В строках партнёров цифры идут как план/факт. "
-                     "Привлечение: первые касания, прогрев: повторные, продажи: личные, в штуках.")
+        notes.append("В строках партнёров цифры идут как план/факт, в скобках конверсия шага. Процент рядом "
+                     "с именем и цвет считаются только по оплаченным продажам.")
     if notes:
         out += ["", f"<i>{' '.join(notes)}</i>"]
     return "\n".join(out)
@@ -829,18 +850,19 @@ WEEK_COLUMNS = [
     ("", ["Партнёр"]),
     ("Работа с базой", ["Клиентов в работе", "Без касания 7 дней", "% с касанием", "Дней с фактом"]),
     ("Людей на этапе сейчас", ["Привлечение", "Прогрев", "Закрытие", "Этап не указан"]),
-    ("Привлечение: первые касания", ["План", "Факт", "К прошлой"]),
-    ("Прогрев: повторные касания", ["План", "Факт", "К прошлой"]),
-    ("Закрытие: личные продажи, шт", ["План", "Факт", "К прошлой"]),
+    (FIRST, ["План", "Факт", "Конверсия", "К прошлой"]),
+    (REPEAT, ["План", "Факт", "Конверсия", "К прошлой"]),
+    *[(STEP_TITLES[k], ["План", "Факт", "Конверсия"]) for k in (KLU, PROF, LICENSE, BIG)],
+    (f"{TOTAL}: продажи, шт", ["План", "Факт", "Выполнено", "К прошлой"]),
     ("Личные продажи, ₽", ["План", "Факт", "К прошлой"]),
     ("Продажи в сетке", ["План, шт", "Факт, шт", "План, ₽", "Факт, ₽", "К прошлой, ₽"]),
-    ("Месяц", ["Новые контакты, факт / цель"]),
+    ("Месяц", [f"{FIRST}, факт / цель"]),
     ("Активность", ["Активность, %"]),
     ("Часы за 7 дней", ["Привлечение", "Прогрев", "Закрытие"]),
     ("Часы с 1-го числа", ["Привлечение", "Прогрев", "Закрытие"]),
-    ("Цели месяца, факт / цель", ["Партнёры 95", "Партнёры 280", "Маленький продукт"]),
+    ("Цели месяца, факт / цель", [t for k, t, _ in RESULT_CATS if k != "leads"]),
 ]
-WEEK_MAIN_GROUPS = 9                     # группы после этой уведены вправо: активность, часы, цели месяца
+WEEK_MAIN_GROUPS = 13                    # группы после этой уведены вправо: активность, часы, цели месяца
 WEEK_HEAD = [c for _, cols in WEEK_COLUMNS for c in cols]
 WEEK_MAIN = sum(len(cols) for _, cols in WEEK_COLUMNS[:WEEK_MAIN_GROUPS])
 NO_PLAN = "нет"
@@ -880,19 +902,33 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
     days = (upto - start).days + 1
     total = {k: 0 for k in ("active", "no_touch", "f", "pf", "r", "pr", "c", "pc", "sum", "psum",
                             "p_first", "p_rep", "p_cnt", "p_sum", *PROCESSES, "none")}
+    # конверсия сети считается по тем, кто сдал план: факт остальных её бы завысил
+    planned = {"f": 0, "r": 0, "c": 0}
+    tot_steps = {t: [0, 0, 0] for t in STEP_TITLES.values()}        # план, факт, факт у сдавших план
     rows = []
     for s in sorted(stats, key=lambda s: (s.name not in plans_by_partner, s.name.lower())):
         tab = tabs_by_name.get(s.name)
         st = stage_counts(s.active)
         f, r = count_touches(tab, start, upto) if tab else (0, 0)
         pf, pr = count_touches(tab, p_start, p_upto) if tab else (0, 0)
-        _, c, c_sum = _aggregate_sales(money, {s.name.lower()}, start, upto)
-        _, pc, pc_sum = _aggregate_sales(money, {s.name.lower()}, p_start, p_upto)
+        lines, _, c_sum = _aggregate_sales(money, {s.name.lower()}, start, upto)
+        p_lines, _, pc_sum = _aggregate_sales(money, {s.name.lower()}, p_start, p_upto)
         fact_days = sum(1 for d, dp in (tab.days.items() if tab else []) if start <= d <= upto and dp.has_fact)
         share = round(100 * (1 - len(s.no_touch) / len(s.active))) if s.active else ""
         pl = plans_by_partner.get(s.name)
         plan = (lambda k: NO_PLAN) if pl is None else (lambda k: pl[k])
-        p_cnt = _sales_count(pl.get("personal_sales")) if pl else NO_PLAN
+        items = pl.get("personal_sales") if pl else None
+        p_cnt = _sales_count(items) if pl else NO_PLAN
+        steps, _, c = sales_by_step(items, lines)
+        _, _, pc = sales_by_step(items, p_lines)
+        by_step = {t: (p, n) for t, p, n in steps}
+        step_cells = []
+        for t in STEP_TITLES.values():
+            p, n = by_step.get(t, (0, 0))
+            step_cells += [p if pl else NO_PLAN, n, percent(n, p)]
+            tot_steps[t][0] += p
+            tot_steps[t][1] += n
+            tot_steps[t][2] += n if pl else 0
         p_sum = round(float(pl.get("personal_total") or 0)) if pl else NO_PLAN
         down = {x.lower() for x in (tree.downline(s.name) if tree else [])}
         if down:
@@ -906,9 +942,10 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
         rows.append([
             s.label, len(s.active), len(s.no_touch), share, f"{fact_days} из {days}",
             *[st[p] or "" for p in PROCESSES], st["none"] or "",
-            plan("first_touches"), f, trend(f, pf),
-            plan("repeat_touches"), r, trend(r, pr),
-            p_cnt, c, trend(c, pc),
+            plan("first_touches"), f, percent(f, pl["first_touches"] if pl else None), trend(f, pf),
+            plan("repeat_touches"), r, percent(r, pl["repeat_touches"] if pl else None), trend(r, pr),
+            *step_cells,
+            p_cnt, c, percent(c, p_cnt if pl else None), trend(c, pc),
             p_sum, round(c_sum), trend(c_sum, pc_sum, rub=True),
             *net,
             f"{h(s.results.get('leads', 0))} / {h(s.goals.get('leads', 0))}",
@@ -923,11 +960,14 @@ def week_sheet_rows(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTa
             for k, v in (("p_first", pl["first_touches"]), ("p_rep", pl["repeat_touches"]), ("p_cnt", p_cnt),
                          ("p_sum", p_sum)):
                 total[k] += v
+            for k, v in (("f", f), ("r", r), ("c", c)):
+                planned[k] += v
     share = round(100 * (1 - total["no_touch"] / total["active"])) if total["active"] else ""
     head = [f"Вся сеть, партнёров: {len(stats)}", total["active"], total["no_touch"], share, "",
             *[total[p] or "" for p in PROCESSES], total["none"] or "",
-            total["p_first"], total["f"], trend(total["f"], total["pf"]),
-            total["p_rep"], total["r"], trend(total["r"], total["pr"]),
-            total["p_cnt"], total["c"], trend(total["c"], total["pc"]),
+            total["p_first"], total["f"], percent(planned["f"], total["p_first"]), trend(total["f"], total["pf"]),
+            total["p_rep"], total["r"], percent(planned["r"], total["p_rep"]), trend(total["r"], total["pr"]),
+            *[x for p, n, own in tot_steps.values() for x in (p, n, percent(own, p))],
+            total["p_cnt"], total["c"], percent(planned["c"], total["p_cnt"]), trend(total["c"], total["pc"]),
             total["p_sum"], round(total["sum"]), trend(total["sum"], total["psum"], rub=True)]
     return [head + [""] * (len(WEEK_HEAD) - len(head)), *rows]

@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from .funnel import percent
 from .workbook import CLOSED_RE, EXCLUDED_RE, FAR_HORIZON, PAUSE_RE, PROCESS_NAMES, PROCESSES, RESULT_CATS, PartnerTab
 from .sheets import Lead
 
@@ -131,16 +132,18 @@ def compute_network(tabs: list[PartnerTab], today: date) -> list[PartnerStats]:
     return sorted(stats, key=lambda s: (s.sandbox, s.name.lower()))
 
 
-CAT_SHORT = {"leads": "новых контактов", "c95": "партнёры 95", "c240": "партнёры 280", "c5000": "продукты"}
+CAT_SHORT = {k: t for k, t, _ in RESULT_CATS}
+SUMMARY_CATS = ["leads", "c95", "c240", "c5000"]     # колонки «Сводки» и старых «Итогов недели», порядок прежний
 
 
 def month_line(goals: dict, results: dict) -> str:
-    """«партнёры 1/3 · 95 2/5 · 280 0/2 · интенсив 1/4»."""
+    """«Первый контакт 8/10 (80%) · Трек КЛУ 0/3 (0%)»: факт, цель и конверсия каждого шага."""
     parts = []
     for k, _, _ in RESULT_CATS:
         g, r = goals.get(k), results.get(k, 0)
         if g or r:
-            parts.append(f"{CAT_SHORT[k]} {h(r)}/{h(g or 0)}")
+            pc = percent(r, g)
+            parts.append(f"{CAT_SHORT[k]} {h(r)}/{h(g or 0)}" + (f" ({pc})" if pc else ""))
     return " · ".join(parts)
 
 
@@ -286,7 +289,7 @@ def summary_rows(stats: list[PartnerStats]) -> list[list]:
         rows.append([s.label, s.activity, len(s.active), len(s.no_touch), share, s.fact_days,
                      *[s.week.get(p, 0) for p in PROCESSES], *[s.week_people.get(p, 0) for p in PROCESSES],
                      *[s.month.get(p, 0) for p in PROCESSES],
-                     *[f"{h(s.results.get(k, 0))} / {h(s.goals.get(k, 0))}" for k, _, _ in RESULT_CATS]])
+                     *[f"{h(s.results.get(k, 0))} / {h(s.goals.get(k, 0))}" for k in SUMMARY_CATS]])
     return rows
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
+from .funnel import FIRST, REPEAT, title_of
 from .partner_tree import sat_fri_week
 
 CHAT = "chat"                      # источник плана в базе; план из диалога /plan идёт как «bot»
@@ -208,11 +209,11 @@ def describe_plan(plan: dict) -> str:
         n = sum(int(x.get("count") or 0) for x in items)
         if not n:
             return "0"
-        names = ", ".join(f"{x['product']} {int(x['count'])}" for x in items)
+        names = ", ".join(f"{title_of(x['product'], x.get('price'))} {int(x['count'])}" for x in items)
         money = f" на {round(total):,} ₽".replace(",", " ") if total else ""
         return f"<b>{n} шт</b> ({names}){money}"
-    out = [f"первые касания: <b>{int(plan['first_touches'])}</b>",
-           f"повторные касания: <b>{int(plan['repeat_touches'])}</b>",
+    out = [f"{FIRST}: <b>{int(plan['first_touches'])}</b>",
+           f"{REPEAT}: <b>{int(plan['repeat_touches'])}</b>",
            f"личные продажи: {sales(plan['personal_sales'], plan['personal_total'])}"]
     if plan.get("network_sales"):
         out.append(f"продажи в сетке: {sales(plan['network_sales'], plan['network_total'])}")

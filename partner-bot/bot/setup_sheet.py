@@ -228,7 +228,7 @@ def write_summary(session, spreadsheet_id: str, rows: list[list], updated: str,
 
 
 def week_sheet_format_requests(sid: int, columns: list[tuple[str, list[str]]], main: int) -> list[dict]:
-    """Оформление листа «Итоги недели, новый» при создании: строка 1 заголовок, 2 группы, 3 колонки,
+    """Оформление листа «Итоги недели, новый» при создании и при смене колонок: строка 1 заголовок, 2 группы, 3 колонки,
     4 вся сеть. Колонки правее main (активность, часы, цели месяца) серые. ▲ зелёная, ▼ красная."""
     width = sum(len(cols) for _, cols in columns)
     grey, head_bg = {"red": 0.45, "green": 0.45, "blue": 0.45}, {"red": 0.93, "green": 0.95, "blue": 0.97}
@@ -282,6 +282,23 @@ def week_sheet_format_requests(sid: int, columns: list[tuple[str, list[str]]], m
     return reqs
 
 
+def week_sheet_relayout_requests(sh: Sheet, sid: int, columns: list[tuple[str, list[str]]], main: int) -> list[dict]:
+    """Готовый лист под новый набор колонок: старые объединения, правила цвета и серый текст снимаются,
+    недостающие колонки добавляются, дальше оформление как у нового листа. Всё одним пакетом."""
+    r = sh.s.get(f"{API}/{sh.id}", params={"fields": "sheets(properties(sheetId,gridProperties),conditionalFormats)"},
+                 timeout=30)
+    r.raise_for_status()
+    info = next(x for x in r.json()["sheets"] if x["properties"]["sheetId"] == sid)
+    width = sum(len(cols) for _, cols in columns)
+    have = info["properties"]["gridProperties"]["columnCount"]
+    whole = {"sheetId": sid, "startRowIndex": 0, "startColumnIndex": 0, "endColumnIndex": max(have, width)}
+    reqs = [{"appendDimension": {"sheetId": sid, "dimension": "COLUMNS", "length": width - have}}] if have < width else []
+    reqs += [{"unmergeCells": {"range": whole}},
+             {"repeatCell": {"range": whole, "cell": {}, "fields": "userEnteredFormat"}}]
+    reqs += [{"deleteConditionalFormatRule": {"sheetId": sid, "index": 0}} for _ in info.get("conditionalFormats", [])]
+    return reqs + week_sheet_format_requests(sid, columns, main)
+
+
 def write_week_sheet(session, spreadsheet_id: str, tab: str, title: list[str], columns: list[tuple[str, list[str]]],
                      rows: list[list], main: int, after: str = "") -> None:
     """Пишет лист плана и факта недели. Создаёт его, если нет (рядом с листом after); чужие листы не трогает.
@@ -296,6 +313,10 @@ def write_week_sheet(session, spreadsheet_id: str, tab: str, title: list[str], c
             sh.batch(week_sheet_format_requests(sid, columns, main))
         except Exception:                           # без оформления лист всё равно полезен: цифры важнее
             log.exception("Не удалось оформить лист «%s»", tab)
+    else:
+        have = next(iter(sh.get_values(f"'{tab}'!A3:BZ3")), [])
+        if have != head:                            # состав колонок поменялся: оформление переезжает на новые места
+            sh.batch(week_sheet_relayout_requests(sh, tabs[tab], columns, main))
     groups = [title_ if i == 0 else "" for title_, cols in columns for i in range(len(cols))]
     sh.clear(f"'{tab}'!A1:{col_letter(len(head) - 1)}400")
     sh.put(f"'{tab}'!A1", [title, groups, head, *rows], raw=True)
@@ -827,9 +848,7 @@ def month_repair_requests(tab, gid: int, today: date, sep: str, protected: list[
     from .workbook import RESULT_CATS, header_protection_ranges
     c0 = tab.month_col
     n = len(RESULT_CATS)
-    vals = month_block_values(today, sep)
-    vals[1][1:1 + n] = [tab.goals.get(k, "") for k, _, _ in RESULT_CATS]
-    vals[2][1:1 + n] = [tab.results.get(k, 0) for k, _, _ in RESULT_CATS]
+    vals = month_block_values(today, sep, tab.goals, tab.results, c0)
     reqs = [_text_row(gid, r, c0, row) for r, row in enumerate(vals)]
     reqs += month_block_requests(gid)
     extra0, extra1 = c0 + n + 2, max(tab.month_end, c0 + n + 2)
