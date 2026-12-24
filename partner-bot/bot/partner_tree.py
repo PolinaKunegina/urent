@@ -498,7 +498,8 @@ def cash_summary(money_items: list[list], start: date, end: date) -> dict:
 def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
                             today: date, money_items: list[list],
                             sheet_url: str = "", errors: list[str] | None = None,
-                            tab_urls: dict[str, str] | None = None, money_url: str = "") -> str:
+                            tab_urls: dict[str, str] | None = None, money_url: str = "",
+                            plans_by_partner: dict[str, dict] | None = None) -> str:
     """Компактная утренняя сводка руководителям (влезает в 1 экран телефона, без списков имён клиентов)."""
     y = today - timedelta(days=1)
     w_start, w_end = sat_fri_week(y)
@@ -522,16 +523,49 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
         else:
             silent.append(_who(s, tab_urls, short=True))
 
-    _, y_sales_cnt, y_sales_sum = _aggregate_network_products(money_items, p_set, y, y)
-    w_prod_lines, w_sales_cnt, w_sales_sum = _aggregate_network_products(money_items, p_set, w_start, y)
+    def cash_line(title: str, c: dict) -> str:
+        parts = [f"{name} {fmt_rub(c[k][1])} ({c[k][0]})" for k, name in
+                 (("sales", "продажи"), ("subs", "подписки"), ("fees", "оргвзносы")) if c[k][0]]
+        return f"{title}: <b>{fmt_rub(c['total'])}</b>" + (" · " + " · ".join(parts) if parts else "")
 
     out = [
         f"<b>Сводка по сети за {y:%d.%m}</b> ({week_label(w_start, w_end)})",
-        f"Партнёров в контуре: <b>{len(stats)}</b> | Обновили вчера: <b>{len(worked)}</b> из {len(stats)}",
-        f"За вчера: 1-х касаний <b>{y_first}</b> | повт. <b>{y_rep}</b> | продаж <b>{y_sales_cnt} шт</b> ({fmt_rub(y_sales_sum)})",
-        f"С начала недели: 1-х <b>{w_first}</b> | повт. <b>{w_rep}</b> | продаж <b>{w_sales_cnt} шт</b> ({fmt_rub(w_sales_sum)})",
+        f"Партнёров в отчёте: <b>{len(stats)}</b> | Обновили вчера: <b>{len(worked)}</b> из {len(stats)}",
+        f"За вчера: {FIRST} <b>{y_first}</b> | {REPEAT} <b>{y_rep}</b>",
+        f"С начала недели: {FIRST} <b>{w_first}</b> | {REPEAT} <b>{w_rep}</b>",
+        cash_line("Касса за вчера, вся сеть", cash_summary(money_items, y, y)),
+        cash_line("Касса с начала недели, вся сеть", cash_summary(money_items, w_start, y)),
     ]
 
+    # план недели и факт к нему: только партнёры, у которых план есть, как в /plan_all
+    plans = {s.name: plans_by_partner[s.name] for s in stats if s.name in (plans_by_partner or {})}
+    if plans:
+        data = money_items[1:] if money_items and isinstance(money_items[0][0], str) else money_items
+        tot = {FIRST: [0, 0], REPEAT: [0, 0]}
+        sold = [0, 0]
+        for s in stats:
+            pl = plans.get(s.name)
+            if not pl:
+                continue
+            tab = tabs_by_name.get(s.name)
+            f_n, r_n = count_touches(tab, w_start, y) if tab else (0, 0)
+            tot[FIRST][0] += int(pl.get("first_touches") or 0)
+            tot[FIRST][1] += f_n
+            tot[REPEAT][0] += int(pl.get("repeat_touches") or 0)
+            tot[REPEAT][1] += r_n
+            lines, _, _ = _aggregate_sales(data, {s.name.lower()}, w_start, y)
+            steps, p_all, f_all = sales_by_step(pl.get("personal_sales"), lines)
+            for title, p, f in steps:
+                cur = tot.setdefault(title, [0, 0])
+                cur[0], cur[1] = cur[0] + p, cur[1] + f
+            sold[0], sold[1] = sold[0] + p_all, sold[1] + f_all
+        tot[TOTAL] = sold
+        out += ["", f"<b>План недели и факт</b> (у кого есть план: {len(plans)} из {len(stats)}):"]
+        for title, (p, f) in tot.items():
+            pc = percent(f, p)
+            out.append(f"  - {_e(title)}: <b>{f} из {p}</b>" + (f" · {pc}" if pc else ""))
+
+    w_prod_lines, _, _ = _aggregate_network_products(money_items, p_set, w_start, y)
     if w_prod_lines:
         out += ["", "<b>Продажи с начала недели по продуктам:</b>"]
         out += _format_sales_lines(w_prod_lines)
@@ -539,9 +573,9 @@ def render_managers_morning(stats: list[PartnerStats], tabs_by_name: dict[str, P
     out += ["", f"<b>Динамика за {y:%d.%m}:</b>"]
     if worked:
         for s, fy, ry, t_y, has_hours in sorted(worked, key=lambda x: (-x[3].personal_total, -(x[1] + x[2]), x[0].name)):
-            parts = [f"1-е: {fy}", f"повт: {ry}"]
+            parts = [f"1-й контакт: {fy}", f"повт.: {ry}"]
             if t_y.personal_count:
-                parts.append(f"продаж: {t_y.personal_count} ({fmt_rub(t_y.personal_total)})")
+                parts.append(f"оплат: {t_y.personal_count} ({fmt_rub(t_y.personal_total)})")
             if has_hours:
                 parts.append(f"время: {_hours_line(s.yesterday_fact)} ч")
             out.append(f"  - <b>{_who(s, tab_urls)}</b>: " + " | ".join(parts))
@@ -733,9 +767,9 @@ def _link(text: str, url: str = "") -> str:
 def _pace_light(done: float | None, pace: float) -> str:
     """Светофор: выполнение плана (0..1) к темпу, нужному на этот день недели."""
     if done is None:
-        return "⚪"
+        return "·"
     ratio = done / pace if pace else done
-    return "🟢" if ratio >= PACE_GREEN else "🟡" if ratio >= PACE_YELLOW else "🔴"
+    return "✓" if ratio >= PACE_GREEN else "→" if ratio >= PACE_YELLOW else "↓"
 
 
 def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerTab],
@@ -788,12 +822,12 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
     tot_p = {k: sum(r[2][k] for r in rows) for k in ("first", "rep", "cnt", "sum")}
 
     if future:
-        out = [f"🗓 <b>{_link('Планы на следующую неделю', report_url)}</b>", week_label(start, end)]
+        out = [f"<b>{_link('Планы на следующую неделю', report_url)}</b>", week_label(start, end)]
     elif current:
         title = f"План и факт на {today:%d.%m}, {_WD_FULL[today.weekday()]}"
-        out = [f"📊 <b>{_link(title, report_url)}</b>", f"{week_label(start, end)} · день {day_n} из 7"]
+        out = [f"<b>{_link(title, report_url)}</b>", f"{week_label(start, end)} · день {day_n} из 7"]
     else:
-        out = [f"📊 <b>{_link('План и факт за прошлую неделю', report_url)}</b>", week_label(start, end)]
+        out = [f"<b>{_link('План и факт за прошлую неделю', report_url)}</b>", week_label(start, end)]
     own = [r for r in rows if r[4].get("source") != "month"]        # сдали сами, а не посчитано из цели месяца
     handed = ", ".join(who(r[0], short=True) for r in sorted(own, key=lambda r: r[0].name))
     out += ["", f"<b>Сеть</b> · план сдали {len(own)} из {len(stats)}" + (f": {handed}" if handed else "")]
@@ -817,12 +851,12 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
             out.append(f"{_pace_light(f / p if p else None, pace)} {_e(title)}: <b>{f} из {p}</b>"
                        + (f" · {pc}%" if pc is not None else ""))
         pc = _pct(tot_f["sum"], tot_p["sum"])
-        out.append(f"💰 Деньги по плану: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
+        out.append(f"Деньги по плану: <b>{_num_rub(tot_f['sum'])} из {fmt_rub(tot_p['sum'])}</b>"
                    + (f" · {pc}%" if pc is not None else "") + " (только у кого есть план)")
     if cash and not future:              # вся касса сети, чтобы строка выше не читалась как общий приход
         parts = [f"{name} {fmt_rub(cash[k][1])} ({cash[k][0]})" for k, name in
                  (("sales", "продажи"), ("subs", "подписки"), ("fees", "оргвзносы")) if cash[k][0]]
-        out.append(f"🏦 Касса за неделю, вся сеть: <b>{fmt_rub(cash['total'])}</b>"
+        out.append(f"Касса за неделю, вся сеть: <b>{fmt_rub(cash['total'])}</b>"
                    + (" · " + " · ".join(parts) if parts else ""))
 
     def month_line(s: PartnerStats) -> list[str]:
@@ -861,8 +895,8 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
                 out.append(f"     сетка: {plan['ncnt']} шт на {fmt_rub(plan['nsum'])}")
             out += month_line(s)
     else:
-        groups = [("🔴", "Отстают от плана"), ("🟡", "Идут медленнее плана"),
-                  ("🟢", "В графике" if current else "План выполнен"), ("⚪", "Продаж в плане нет")]
+        groups = [("↓", "Отстают от плана"), ("→", "Идут медленнее плана"),
+                  ("✓", "В графике" if current else "План выполнен"), ("·", "Продаж в плане нет")]
         by_light: dict[str, list] = defaultdict(list)
         for r in rows:
             by_light[_pace_light(r[3], pace)].append(r)
@@ -877,7 +911,7 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
 
     if no_plan:
         title = "Не сдали план" if future else "Без плана"
-        out += ["", f"⚪ <b>{title} · {len(no_plan)}</b>"]
+        out += ["", f"· <b>{title} · {len(no_plan)}</b>"]
         quiet = []
         for s, fact in sorted(no_plan, key=lambda x: (-(x[1]["first"] + x[1]["rep"] + x[1]["cnt"]), x[0].name)):
             if not future and (fact["first"] or fact["rep"] or fact["cnt"]):
@@ -892,11 +926,12 @@ def render_plans_all(stats: list[PartnerStats], tabs_by_name: dict[str, PartnerT
 
     notes = []
     if current and rows:
-        notes.append(f"Цвет считает темп: к {day_n}-му дню недели ждём {round(pace * 100)}% плана.")
+        notes.append(f"Знак считает темп: к {day_n}-му дню недели ждём {round(pace * 100)}% плана. "
+                     "✓ в графике, → медленнее, ↓ отстаёт.")
     if not future:
         notes.append("У каждого партнёра две строки: неделя и месяц. Цифры идут как план/факт, в скобках "
                      "конверсия шага. Месяц берётся из блока «Мой месяц» на вкладке. Процент рядом "
-                     "с именем и цвет считаются только по оплаченным продажам.")
+                     "с именем и знак считаются только по оплаченным продажам.")
     if notes:
         out += ["", f"<i>{' '.join(notes)}</i>"]
     if money_url:

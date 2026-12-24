@@ -658,7 +658,9 @@ async def _build_morning_text(ctx, net) -> str:
     money_items, _, _, _ = await _load_money_snapshot(ctx, net.today)
     tabs_by_name = {t.name: t for b in net.books for t in b.tabs}
     text = render_managers_morning(net.reporting, tabs_by_name, net.today, money_items, net.main_url(), net.errors,
-                                   tab_urls=_tab_urls(net), money_url=await _money_url(ctx))
+                                   tab_urls=_tab_urls(net), money_url=await _money_url(ctx),
+                                   plans_by_partner=_week_plans(ctx, net, sat_fri_week(net.today - timedelta(days=1))[0],
+                                                                money_items))
     due = [x for b in net.books if b.sandbox for x in due_for_promotion(b.directory, net.today)]
     if due:
         text += (f"\n\n🌱 <b>{SANDBOX_DAYS} дней в песочнице — пора переводить в основную таблицу</b>\n"

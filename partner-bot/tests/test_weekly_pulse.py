@@ -392,16 +392,16 @@ def test_plans_all_reconciliation_and_next_week():
     cur = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn,
                            tab_urls=urls, report_url="https://x/svodka?a=1&b=2")
     # заголовок ведёт на «Сводку», каждое ФИО на вкладку партнёра
-    assert '📊 <b><a href="https://x/svodka?a=1&amp;b=2">План и факт на 23.12, среда</a></b>' in cur
+    assert '<b><a href="https://x/svodka?a=1&amp;b=2">План и факт на 23.12, среда</a></b>' in cur
     assert "день 5 из 7" in cur
     assert 'план сдали 1 из 2: <a href="https://x/anna">Петрова А.</a>' in cur
     assert '<b><a href="https://x/anna">Петрова Анна</a></b> · 12%' in cur          # 1 продажа из 8, касания не в счёт
-    assert "🔴 Первый контакт: <b>1 из 10</b> · 10%" in cur        # к 5-му дню ждём 71% плана
-    assert "💰 Деньги по плану: <b>5 000 из 130 000 ₽</b> · 4% (только у кого есть план)" in cur
-    assert "🔴 <b>Отстают от плана · 1</b>" in cur
-    assert "🔴 Повторное касание: <b>1 из 5</b> · 20%" in cur and "🔴 Трек КЛУ: <b>1 из 7</b> · 14%" in cur
-    assert "🔴 Профессия 95: <b>0 из 1</b> · 0%" in cur
-    assert "🔴 Выполнение общее плана: <b>1 из 8</b> · 12%" in cur
+    assert "↓ Первый контакт: <b>1 из 10</b> · 10%" in cur        # к 5-му дню ждём 71% плана
+    assert "Деньги по плану: <b>5 000 из 130 000 ₽</b> · 4% (только у кого есть план)" in cur
+    assert "↓ <b>Отстают от плана · 1</b>" in cur
+    assert "↓ Повторное касание: <b>1 из 5</b> · 20%" in cur and "↓ Трек КЛУ: <b>1 из 7</b> · 14%" in cur
+    assert "↓ Профессия 95: <b>0 из 1</b> · 0%" in cur
+    assert "↓ Выполнение общее плана: <b>1 из 8</b> · 12%" in cur
     assert "1-й контакт <b>10/1</b> (10%) · повт. <b>5/1</b> (20%)" in cur            # план/факт (конверсия)
     assert "Трек КЛУ <b>7/1</b> (14%) · Профессия 95 <b>1/0</b> (0%)" in cur
     assert "     Неделя: 1-й контакт <b>10/1</b>" in cur and "Месяц:" not in cur       # цели месяца нет: строки нет
@@ -409,7 +409,7 @@ def test_plans_all_reconciliation_and_next_week():
     both = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn)
     assert "     Месяц: 1-й контакт <b>30/20</b> (67%) · повт. <b>0/25</b> · Трек КЛУ <b>10/0</b> (0%)" in both
     stats[0].goals, stats[0].results = {}, {}
-    assert "⚪ <b>Без плана · 1</b>" in cur
+    assert "· <b>Без плана · 1</b>" in cur
     assert '<a href="https://x/orlov">Орлов П.</a>: 1-й контакт 0/1 · повт. 0/0' in cur   # плана нет: 0/факт
     assert "Цифры идут как план/факт" in cur
     from bot.partner_tree import _aggregate_sales, cash_summary
@@ -423,7 +423,7 @@ def test_plans_all_reconciliation_and_next_week():
     # оргвзнос под названием встречи продажей не считается
     assert _aggregate_sales(week_cash[1:], {"петрова анна"}, start, today)[1:] == (0, 0)
     with_cash = render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn, cash=cs)
-    assert ("🏦 Касса за неделю, вся сеть: <b>15 000 ₽</b> · продажи 5 000 ₽ (1) · подписки 8 500 ₽ (1) · "
+    assert ("Касса за неделю, вся сеть: <b>15 000 ₽</b> · продажи 5 000 ₽ (1) · подписки 8 500 ₽ (1) · "
             "оргвзносы 1 500 ₽ (1)") in with_cash
     assert render_plans_all(stats, tabs, start, end, today, {"Петрова Анна": plan}, turn,
                             money_url="https://x/money").endswith('<a href="https://x/money">Открыть таблицу «Деньги»</a>')
@@ -438,7 +438,7 @@ def test_plans_all_reconciliation_and_next_week():
     assert "Трек КЛУ 7, Профессия 95 1" in nxt and "Не сдали план · 1" in nxt
 
     past = render_plans_all(stats, tabs, start, end, date(2026, 12, 27), {"Петрова Анна": plan}, turn)
-    assert "за прошлую неделю" in past and "1-й контакт <b>10/2</b> (20%)" in past and "Цвет считает темп" not in past
+    assert "за прошлую неделю" in past and "1-й контакт <b>10/2</b> (20%)" in past and "Знак считает темп" not in past
     assert "Цифры идут как план/факт" in past
 
     for text, mode in [("/plan_all", "cur"), ("/plan-all прошлая", "prev"), ("/plan all след", "next"),
@@ -625,7 +625,7 @@ def test_split_rich_keeps_links_under_telegram_limits():
     from bot.network import split_rich
     import re
 
-    short = "📊 <b>Заголовок</b>\nстрока"
+    short = "<b>Заголовок</b>\nстрока"
     assert split_rich(short) == [short]
     lines = [f'<b><a href="https://docs.google.com/spreadsheets/d/x/edit#gid={i}">Партнёр {i}</a></b> · 50%'
              for i in range(120)]
