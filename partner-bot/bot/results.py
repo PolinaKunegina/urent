@@ -124,18 +124,19 @@ def week_plans(store: Store, books: list, start: date, end: date, money_items: l
 
 
 def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: date,
-                money_items: list[list] | None = None) -> None:
+                money_items: list[list] | None = None, cash: list | None = None) -> None:
     """Переносит счётчики в блок «Мой месяц»; в новом месяце архивирует и очищает цели.
 
     money_items: строки кассы с заголовком. None: «Деньги» не подключены, продажи берём из статусов.
-    Пустой список: касса сейчас не прочиталась, цифры продаж на вкладках остаются прежними."""
+    Пустой список: касса сейчас не прочиталась, цифры продаж на вкладках остаются прежними.
+    cash: строки кассы, из них справа от блока пишем отмены, по которым деньги ещё не вернули."""
     month = today.strftime("%Y-%m")
     last = store.get_setting(f"goals_month:{book}")
     rollover = last is not None and last != month
     if rollover:
         store.archive_goals(book, last, [(t.name, k, t.goals.get(k, 0), t.results.get(k, 0))
                                          for t in tabs for k, _, _ in RESULT_CATS])
-    from .partner_tree import count_touches
+    from .partner_tree import count_touches, waiting_line
     if money_items is None:
         counts = store.month_results(book, month)
     elif money_items:
@@ -152,6 +153,7 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
     manual_all = json.loads(store.get_setting(f"manual_goals:{book}:{month}") or "{}")
     data = []
     shown: dict[str, dict] = {}
+    notes = json.loads(store.get_setting(f"waiting_notes:{book}") or "{}")     # вкладка → ячейка с нашей пометкой
     sep = sheet.sep()
     for t in tabs:
         if t.month_col is None or not t.month_ok:     # блок ещё не собран под новые подписи: это сделает sync
@@ -183,6 +185,16 @@ def write_month(sheet, store: Store, book: str, tabs: list[PartnerTab], today: d
         brackets = {k: v for k, v in whole.items() if cash_ok or k not in SALE_CATS}
         data.append({"range": f"'{t.name}'!{col_letter(c0 + 1)}3:{col_letter(c0 + 1 + n)}3",
                      "values": [month_result_row(fact, c0, sep, t.month_big, brackets)]})
+        if money_items:              # касса прочитана: пометка появляется с отменой и уходит после возврата
+            col = c0 + n + 2
+            text = "; ".join(waiting_line(c) for c in cash or [] if c.waiting and c.partner == t.name)
+            old = notes.pop(t.name, None)
+            if old is not None and (old != col or not text) and old >= col:     # левее уже сам блок
+                data.append({"range": f"'{t.name}'!{col_letter(old)}3", "values": [[""]]})
+            if text:
+                notes[t.name] = col
+                data.append({"range": f"'{t.name}'!{col_letter(col)}3", "values": [[f"Отмена. {text}"]]})
+    store.set_setting(f"waiting_notes:{book}", json.dumps(notes, ensure_ascii=False))
     store.set_setting(f"auto_goals:{book}:{month}", json.dumps(auto_all, ensure_ascii=False))
     store.set_setting(f"manual_goals:{book}:{month}", json.dumps(manual_all, ensure_ascii=False))
     if data:

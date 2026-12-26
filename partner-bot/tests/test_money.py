@@ -495,3 +495,41 @@ def test_sale_paid_with_points_and_marked_in_funnel_is_one_transfer():
     assert deals[0].paired and deals[0].kind == TRANSFER and cash[0].check == MATCHED
     assert money_rows(deals, cash)[1:] == []
     assert len(transfer_rows(deals, cash)) == 1                  # строка кассы идёт один раз
+
+
+def test_cancelled_booking_leaves_sales_before_refund_is_made():
+    """Клиент отменил запись, деньги ещё не вернули: в админке «paid», но это уже не продажа."""
+    from bot import admin_api
+    from bot.money import cash_values
+    base = {"paidAt": "2026-12-10T10:00:00Z", "paymentStatus": "paid", "price": "5000", "bonusSpent": "0",
+            "product": {"title": "Книга"}, "partner": {"name": "Петрова Анна"}}
+    items = [{**base, "id": 1, "client": {"name": "Ольга", "email": "o@x.ru"}},
+             {**base, "id": 2, "client": {"name": "Иван", "email": "i@x.ru"}, "comment": "Отмена, ждет возврата"},
+             {**base, "id": 3, "client": {"name": "Вера", "email": "v@x.ru"}, "comment": "оплата за Олега"},
+             {**base, "id": 4, "client": {"name": "Глеб", "email": "g@x.ru"}},
+             {**base, "id": 5, "client": {"name": "Нина", "email": "n@x.ru"}, "paymentStatus": "refunded",
+              "refundedAt": "2026-12-12T10:00:00Z", "refundAmount": "5000", "comment": "ждёт возврата"}]
+
+    class FakeAdmin:
+        down = False
+
+        def purchases(self):
+            return items
+
+        def pending_refunds(self):
+            if self.down:
+                raise admin_api.AdminError("нет прав")
+            return [{"purchaseId": 1, "amount": 5000}, {"purchaseId": 4, "amount": 2000}, {"purchaseId": None}]
+
+    admin_api._LAST_WAITING.clear()
+    admin = FakeAdmin()
+    for admin.down in (False, True):                # список не прочитался: берём прошлый, продажа не возвращается
+        cash = admin_api.admin_cash(admin, DIR, today=date(2026, 12, 14))
+        reconcile([], cash)
+        assert [(c.number, c.amount, c.status, c.kind) for c in cash] == [
+            ("1", 0, "ждёт возврата 5 000 ₽", TRANSFER), ("2", 0, "ждёт возврата 5 000 ₽", TRANSFER),
+            ("3", 5000, "оплачена", ""), ("4", 3000, "ждёт возврата 2 000 ₽", ""), ("5", 0, "возвращена", TRANSFER)]
+        assert [r[3] for r in money_rows([], cash)[1:]] == [5000, 3000]
+        assert [r[5] for r in transfer_rows([], cash)] == ["ждёт возврата 5 000 ₽"] * 2 + ["возврат"]
+        assert cash[0].check == "" and cash_values(cash)[1][7] == "ждёт возврата 5 000 ₽"
+    admin_api._LAST_WAITING.clear()

@@ -9,12 +9,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-from .money import Cash
+from .money import WAITING, Cash
 
 log = logging.getLogger(__name__)
 BASE = "https://admin.homauth.ru/api"
@@ -89,6 +90,11 @@ class Admin:
             page += 1
 
 
+    def pending_refunds(self) -> list[dict]:
+        """«Ждут возврата» со страницы мероприятий: [{purchaseId, amount, name, email, eventTitle}]."""
+        res = self.get("/advisor/event-board/refunds")
+        return res.get("items", []) if isinstance(res, dict) else res or []
+
     def referrer(self, email: str) -> dict | None:
         """Кто пригласил человека (его «апline» в сети админки). None — никто или не узнали."""
         res = self.get("/network", email=email)
@@ -96,6 +102,22 @@ class Admin:
             res = self.get("/network-graph", email=email)          # дерево сети: {root, referrer}
         ref = res.get("referrer") if isinstance(res, dict) else None
         return ref if isinstance(ref, dict) and (ref.get("name") or ref.get("email")) else None
+
+
+_LAST_WAITING: dict[str, float] = {}      # прошлый ответ: если список не прочитался, возврат не должен стать продажей
+
+
+def waiting_refunds(admin: "Admin") -> dict[str, float]:
+    """Отменённые записи, по которым деньги ещё не вернули: {номер оплаты: сумма}. Пока возврат не сделан,
+    в списке оплат такая покупка стоит как «оплачена»."""
+    try:
+        got = {str(x["purchaseId"]): _money(x.get("amount")) for x in admin.pending_refunds() if x.get("purchaseId")}
+    except Exception as exc:
+        log.warning("Админка: список возвратов не прочитан (%s), беру прошлый", exc)
+        return dict(_LAST_WAITING)
+    _LAST_WAITING.clear()
+    _LAST_WAITING.update(got)
+    return got
 
 
 _REF_CACHE: dict[str, tuple[dict | None, datetime]] = {}
@@ -154,8 +176,9 @@ def _person(p) -> tuple[str, str]:
     return (p.get("name") or "", (p.get("email") or "").lower())
 
 
-def purchase_to_cash(item: dict, directory=None) -> Cash | None:
-    """Одна оплата админки → строка кассы. Партнёр — реферер покупателя, если админка его отдаёт."""
+def purchase_to_cash(item: dict, directory=None, waiting: dict[str, float] | None = None) -> Cash | None:
+    """Одна оплата админки → строка кассы. Партнёр — реферер покупателя, если админка его отдаёт.
+    waiting: оплаты, которые ждут возврата; ещё один признак это пометка «ждёт возврата» в комментарии к оплате."""
     day = _when(item.get("paidAt"))
     status = item.get("paymentStatus") or ""
     if not day or status not in ("paid", "refunded"):
@@ -168,6 +191,13 @@ def purchase_to_cash(item: dict, directory=None) -> Cash | None:
     price = _money(item.get("price"))
     refund = _money(item.get("refundAmount")) if item.get("refundedAt") else 0.0
     points = _money(item.get("bonusSpent"))
+    label = STATUS.get(status, status)
+    pid = str(item.get("id") or "")
+    if status == "paid" and not refund and price > 0 and (
+            pid in (waiting or {}) or re.search(r"жд[её]т возврат", item.get("comment") or "", re.I)):
+        refund = min((waiting or {}).get(pid) or price, price)     # сумма неизвестна: ждёт возврата вся оплата
+        points = min(points, price - refund)
+        label = f"{WAITING} {refund:,.0f} ₽".replace(",", " ")
     partner = ""
     pname, pemail = _person(item.get("partner") or item.get("referrer"))
     if directory is not None and (pname or pemail):
@@ -181,7 +211,7 @@ def purchase_to_cash(item: dict, directory=None) -> Cash | None:
         partner = pname
     number = str(item.get("numberLabel") or item.get("number") or item.get("id") or "")
     return Cash(day, name or email or "без аккаунта", email, title, price - refund, price - refund - points, points,
-                STATUS.get(status, status), number.lstrip("№"), partner, "админка", product=title)
+                label, number.lstrip("№"), partner, "админка", product=title)
 
 
 def admin_cash(admin: Admin, directory=None, since: date | None = None, today: date | None = None,
@@ -195,12 +225,13 @@ def admin_cash(admin: Admin, directory=None, since: date | None = None, today: d
         if day and today - day <= timedelta(days=REF_DAYS) and email and not (it.get("partner") or it.get("referrer")):
             need.add(email)
     refs = lookup_referrers(admin, need, fresh=fresh_refs) if need else {}
+    waiting = waiting_refunds(admin)
     out = []
     for it in items:
         _, email = _person(it.get("client"))
         if refs.get(email) and not (it.get("partner") or it.get("referrer")):
             it = {**it, "referrer": refs[email]}
-        c = purchase_to_cash(it, directory)
+        c = purchase_to_cash(it, directory, waiting)
         if c and (since is None or c.day >= since):
             out.append(c)
     return out

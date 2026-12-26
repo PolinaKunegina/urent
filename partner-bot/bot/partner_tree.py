@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from .funnel import is_fee
 from .funnel import (BIG, FIRST, KLU, LICENSE, PROF, REPEAT, STEP_TITLES, TOTAL, percent, sales_by_step,
                      title_of)
-from .money import MATCHED, WHY_NO_PAYMENT, Cash, _day, _num
+from .money import MATCHED, WAITING, WHY_NO_PAYMENT, Cash, _day, _num
 from .network import HORIZON, PartnerStats, _hours_line, _next_touch, h
 from .workbook import (CLOSED_RE, COL_NEXT_DATE, EXCLUDED_RE, PROCESSES, RESULT_CATS, STAGE_MATCH, PartnerTab,
                        col_letter)
@@ -193,6 +193,7 @@ class TurnoverSummary:
     network_count: int = 0
     network_total: float = 0.0
     unmarked_cash: list[Cash] = field(default_factory=list)   # оплаты из кассы, не отмеченные в таблице
+    waiting: list[Cash] = field(default_factory=list)         # отменённые записи: деньги ещё не вернули
 
 
 def _aggregate_sales(rows: list[list], partners_set: set[str], start: date, end: date) -> tuple[list[SaleLine], int, float]:
@@ -236,7 +237,7 @@ def compute_turnover(partner: str, start: date, end: date, money_items: list[lis
         c for c in (unmatched_cash or [])
         if c.partner and c.partner.lower() == partner.lower()
         and start <= c.day <= end
-        and c.check != MATCHED
+        and c.check != MATCHED and not c.waiting
         and not is_fee(c.product or "") and not is_fee(c.item or "")
     ]
     return TurnoverSummary(
@@ -249,7 +250,19 @@ def compute_turnover(partner: str, start: date, end: date, money_items: list[lis
         network_count=n_cnt,
         network_total=n_tot,
         unmarked_cash=unmarked,
+        waiting=[c for c in unmatched_cash or [] if c.waiting and c.partner.lower() == partner.lower()],
     )
+
+
+def waiting_line(c: Cash) -> str:
+    """«Мария: Трек КЛУ, ждёт возврата 5 000 ₽»."""
+    return f"{c.payer}: {title_of(c.product or c.item)}, {c.status}"
+
+
+def _waiting_lines(turnover: TurnoverSummary | None) -> list[str]:
+    if not turnover or not turnover.waiting:
+        return []
+    return ["", "Отмены, в продажи не входят:", *[f"  - {_e(waiting_line(c))}" for c in turnover.waiting[:5]]]
 
 
 def parse_money_sheet_snapshot(sh, today: date) -> tuple[list[list], list[Cash], PartnerTree, list]:
@@ -278,7 +291,8 @@ def parse_money_sheet_snapshot(sh, today: date) -> tuple[list[list], list[Cash],
             continue
         d = _day(r[0], today)
         check = str(r[11] or "").strip()
-        if not d or check == MATCHED:
+        status = str(r[7] or "").strip()
+        if not d or (check == MATCHED and not status.startswith(WAITING)):
             continue
         prod = str(r[12] or r[3] or "").strip() if len(r) > 12 else str(r[3] or "").strip()
         unmatched.append(Cash(
@@ -287,6 +301,7 @@ def parse_money_sheet_snapshot(sh, today: date) -> tuple[list[list], list[Cash],
             email=str(r[2] or "").strip(),
             item=str(r[3] or "").strip(),
             amount=_num(r[4]) or 0.0,
+            status=status,
             partner=str(r[9] or "").strip(),
             source=str(r[10] or "").strip(),
             check=check,
@@ -379,6 +394,7 @@ def render_partner_daily(s: PartnerStats, tab: PartnerTab | None, today: date,
         reminders.append("Прошли оплаты в кассе, стоит отметить их у себя на вкладке:")
         for c in turnover.unmarked_cash[:5]:
             reminders.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
+    out += _waiting_lines(turnover)
     if reminders:
         out += ["", "<b>На что обратить внимание в таблице:</b>", *reminders]
     if tab_url:
@@ -441,6 +457,7 @@ def render_partner_weekly(s: PartnerStats, tab: PartnerTab | None, start: date, 
         out += ["", "Оплаты в кассе, которых пока нет на твоей вкладке:"]
         for c in turnover.unmarked_cash[:5]:
             out.append(f"  - {_e(c.payer)}: {_e(c.product or c.item)}, {fmt_rub(c.amount or 0)} ({c.day:%d.%m})")
+    out += _waiting_lines(turnover)
     if tab_url:
         out += ["", f'<a href="{tab_url}">Открыть таблицу</a>']
     return "\n".join(out)

@@ -32,6 +32,7 @@ TRANSFER, SALE = "перевод/перезачёт", "продажа"
 WHY_NO_PAYMENT = "в воронке продажа, оплаты в кассе нет"
 WHY_POINTS, WHY_POINTS_PART = "оплата баллами", "часть оплаты баллами"
 WHY_FREE, WHY_REFUND = "0 ₽: бесплатный продукт", "возврат"
+WAITING = "ждёт возврата"        # запись отменена, деньги ещё не вернули: статус «ждёт возврата 5 000 ₽»
 TRANSFERS_TAB = "Переводы и перезачёты"
 TRANSFERS_HEAD = ["Дата", "Партнёр", "Кто", "Продукт", "Сумма, ₽", "Почему не продажа", "№ покупки", "Откуда строка"]
 TRANSFERS_TOP = 4                 # строка заголовка на листе: выше пояснение и итог за период дашборда
@@ -92,6 +93,11 @@ class Cash:
     product: str = ""          # товар без подробностей: «Оргвзнос», «Пакет ментора» — для свода по продуктам
     kind: str = ""             # TRANSFER, то есть перевод/перезачёт: не продажа и не деньги
     why: str = ""              # почему перевод
+
+    @property
+    def waiting(self) -> bool:
+        """Клиент отменил запись, деньги ещё не вернули."""
+        return self.status.startswith(WAITING)
 
     @property
     def money(self) -> float:
@@ -372,10 +378,11 @@ def reconcile(deals: list[Deal], cash: list[Cash]) -> None:
 
 
 def mark_cash_kinds(cash: list[Cash]) -> None:
-    """Оплата на 0 ₽ (бесплатный продукт, возврат) и оплата целиком баллами: это перевод/перезачёт."""
+    """Оплата на 0 ₽ (бесплатный продукт, возврат, ожидание возврата) и оплата целиком баллами: перевод/перезачёт."""
     for c in cash:
         if not (c.amount or 0):
-            c.kind, c.why = TRANSFER, WHY_REFUND if c.status == "возвращена" else WHY_FREE
+            c.kind = TRANSFER
+            c.why = c.status if c.waiting else WHY_REFUND if c.status == "возвращена" else WHY_FREE
         elif (c.points or 0) > 0 and c.money <= 0:
             c.kind, c.why = TRANSFER, WHY_POINTS
 
@@ -514,7 +521,8 @@ def transfers_sheet_values(rows: list[list], sep: str) -> list[list]:
     a, e = f"$A${TRANSFERS_TOP + 1}:$A", f"$E${TRANSFERS_TOP + 1}:$E"
     period = f'{a},">="&Дашборд!$K$3,{a},"<="&Дашборд!$L$3'
     return [["Здесь то, что не считается продажей и не идёт в сумму: партнёр отметил покупку, а оплаты в кассе нет; "
-             "оплата на 0 ₽; оплата баллами. Когда оплата появится в кассе, строка сама уйдёт в продажи."],
+             "оплата на 0 ₽; оплата баллами; возврат, в том числе когда деньги ещё не вернули. "
+             "Когда оплата появится в кассе, строка сама уйдёт в продажи."],
             ["За период дашборда, строк:", fx(f"=COUNTIFS({period})", sep), "на сумму, ₽:",
              fx(f"=SUMIFS({e},{period})", sep), "из них баллами, ₽:",
              fx(f'=SUMIFS({e},{period},$F${TRANSFERS_TOP + 1}:$F,"*баллами*")', sep)],

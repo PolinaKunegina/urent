@@ -799,3 +799,61 @@ def test_managers_weekly_arrows_and_transfers():
     # без денег стрелок у продаж нет, остальное работает
     bare = render_managers_weekly([st], {"Петрова Анна": tab}, start, end, turn)
     assert "Продаж по сети: <b>1 шт</b> на <b>5 000 ₽</b>" in bare and "Переводы" not in bare
+
+
+def test_waiting_refund_is_shown_to_partner(tmp_path):
+    """Отмена без возврата: не просим отметить оплату, показываем в отчётах и справа от «Мой месяц»."""
+    from bot.partner_tree import parse_money_sheet_snapshot
+    from bot.results import write_month
+    from bot.store import Store
+    today = date(2026, 12, 24)
+    head = ["Дата оплаты", "Плательщик", "Почта", "Товар", "Сумма, ₽", "Деньгами, ₽", "Баллами, ₽", "Статус",
+            "№ покупки", "Партнёр", "Источник", "Сверка", "Продукт", "Тип"]
+    row = lambda who, status, check: ["23.12.2026", who, "", "Книга ЛУ", 0, 0, 0, status, "1", "Петрова Анна",
+                                      "админка", check, "Книга ЛУ", "перевод/перезачёт"]
+
+    class Snap:
+        def get_values(self, rng):
+            if rng.startswith("'Касса'"):
+                return [head, row("Вера", "ждёт возврата 5 000 ₽", ""), row("Олег", "ждёт возврата 5 000 ₽", MATCHED),
+                        row("Инна", "оплачена", MATCHED)]
+            return [["Дата"]]
+
+    _, cash, tree, _ = parse_money_sheet_snapshot(Snap(), today)
+    assert [c.payer for c in cash] == ["Вера", "Олег"]
+    t = compute_turnover("Петрова Анна", today, today, [head], tree, cash)
+    assert t.unmarked_cash == [] and len(t.waiting) == 2
+    tab = PartnerTab(name="Петрова Анна", month_col=8)
+    st = compute_partner(tab, today)
+    for text in (render_partner_daily(st, tab, today, t),
+                 render_partner_weekly(st, tab, today, today, t)):
+        assert "Отмены, в продажи не входят:" in text and "Вера: Трек КЛУ, ждёт возврата 5 000 ₽" in text
+
+    class Sh:
+        id = "B"
+
+        def __init__(self):
+            self.s = self
+
+        def sep(self):
+            return ";"
+
+        def post(self, url, json, timeout):
+            self.data = {d["range"]: d["values"][0][0] for d in json["data"]}
+            return self
+
+        def raise_for_status(self):
+            pass
+
+    store, sh, cell = Store(str(tmp_path / "t.db")), Sh(), "'Петрова Анна'!P3"
+    money = [head[:5], [today, "Петрова Анна", "Книга ЛУ", 5000, "вход"]]
+    write_month(sh, store, "B", [tab], today, money, [])
+    assert cell not in sh.data                       # своей пометки не было: чужую ячейку не трогаем
+    write_month(sh, store, "B", [tab], today, money, cash[:1])
+    assert sh.data[cell] == "Отмена. Вера: Трек КЛУ, ждёт возврата 5 000 ₽"
+    write_month(sh, store, "B", [tab], today, [], None)
+    assert cell not in sh.data                       # касса не прочиталась: пометка остаётся
+    write_month(sh, store, "B", [tab], today, money, [])
+    assert sh.data[cell] == ""                       # деньги вернули: пометку убрали
+    write_month(sh, store, "B", [tab], today, money, [])
+    assert cell not in sh.data

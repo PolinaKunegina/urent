@@ -1529,7 +1529,8 @@ async def job_evening(ctx: ContextTypes.DEFAULT_TYPE) -> None:
             log.exception("Не удалось написать партнёру %s", s.name)
 
 
-def _track_results(cfg: Config, store: Store, net, money_items: list | None = None) -> None:
+def _track_results(cfg: Config, store: Store, net, money_items: list | None = None,
+                   cash: list | None = None) -> None:
     from .results import track, write_month
     from .setup_sheet import Sheet
     from .sheets import google_session
@@ -1538,7 +1539,7 @@ def _track_results(cfg: Config, store: Store, net, money_items: list | None = No
         new = track(store, b.sheet_id, b.tabs, net.today)
         if new:
             log.info("Новые результаты: %s", new)
-        write_month(Sheet(session, b.sheet_id), store, b.sheet_id, b.tabs, net.today, money_items)
+        write_month(Sheet(session, b.sheet_id), store, b.sheet_id, b.tabs, net.today, money_items, cash)
 
 
 async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1550,10 +1551,10 @@ async def job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def _job_results(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     net = await _network(ctx, with_gids=False)
     try:
-        money_items = None                       # «Деньги» не подключены: продажи считаем по статусам
+        money_items, cash = None, None           # «Деньги» не подключены: продажи считаем по статусам
         if await asyncio.to_thread(_setting, ctx, "money_sheet"):
-            money_items = (await _load_money_snapshot(ctx, net.today))[0]
-        await asyncio.to_thread(_track_results, _cfg(ctx), _store(ctx), net, money_items)
+            money_items, cash = (await _load_money_snapshot(ctx, net.today))[:2]
+        await asyncio.to_thread(_track_results, _cfg(ctx), _store(ctx), net, money_items, cash)
     except Exception:
         log.exception("Не удалось посчитать результаты месяца")
 
