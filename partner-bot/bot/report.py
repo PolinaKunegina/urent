@@ -15,7 +15,7 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, align_client_area, backfill_history, expand_clients, bot_guide_is_current, ensure_event_status,
+from .setup_sheet import (Sheet, align_client_area, backfill_history, expand_clients, extend_days, bot_guide_is_current, ensure_event_status,
                           ensure_far_step_color, ensure_filter_views, ensure_pause_status,
                           refresh_status_lists, migrate_statuses, header_note_requests,
                           ensure_structure, expand_history, fix_touch_columns, guide_is_current,
@@ -180,6 +180,11 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
                 except Exception as exc:
                     log.exception("Не удалось добавить строки клиентов на вкладке %s", t.name)
                     warnings.append(f"Вкладка {t.name}: не добавились строки под клиентов ({exc.__class__.__name__})")
+                try:                           # дни в блоке часов: до конца следующего месяца
+                    extend_days(sh, t, b.gids[t.name], net.today)
+                except Exception as exc:
+                    log.exception("Не удалось добавить дни на вкладке %s", t.name)
+                    warnings.append(f"Вкладка {t.name}: не добавились дни в блок часов ({exc.__class__.__name__})")
             try:                                    # страховка к скрипту: шаги, не попавшие в историю
                 backfill_history(sh, [t for t in b.tabs if t.time_col is not None and t.name not in moved],
                                  net.today)

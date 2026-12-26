@@ -681,3 +681,59 @@ def test_fact_formulas_reach_last_client_row():
     from bot.workbook import fact_formulas
     assert "$104" in fact_formulas(5, 26)[0] and "$134" not in fact_formulas(5, 26)[0]
     assert fact_formulas(5, 26, last=134)[0].count("$134") == 3
+
+
+def test_days_horizon():
+    from bot.workbook import days_horizon
+    assert days_horizon(date(2026, 12, 26)) == date(2027, 1, 31)
+    assert days_horizon(date(2027, 1, 1)) == date(2027, 2, 28)
+    assert days_horizon(date(2027, 10, 5)) == date(2027, 11, 30)
+    assert days_horizon(date(2027, 11, 30)) == date(2027, 12, 31)
+
+
+def _tab_with_days(last_day, last_row, **kw):
+    from bot.workbook import DayPlan, PartnerTab, TOUCH_COLS
+    days = {last_day - timedelta(days=k): DayPlan(last_day - timedelta(days=k), {}, {}, row=last_row - k)
+            for k in range(3)}
+    return PartnerTab(name="X", touch_cols=list(TOUCH_COLS), plan_col=26, days=days, **kw)
+
+
+def test_new_day_rows_until_end_of_next_month():
+    from bot.setup_sheet import new_day_rows
+    tab = _tab_with_days(date(2026, 12, 31), 63)
+    rows = new_day_rows(tab, date(2026, 12, 26))
+    assert rows[0] == (64, date(2027, 1, 1)) and rows[-1] == (94, date(2027, 1, 31)) and len(rows) == 31
+    tab.days[date(2027, 1, 31)] = type(tab.days[date(2026, 12, 31)])(date(2027, 1, 31), {}, {}, row=94)
+    assert new_day_rows(tab, date(2026, 12, 31)) == []                       # до конца января дни уже есть
+    assert [d for _, d in new_day_rows(tab, date(2027, 1, 1))][::27] == [date(2027, 2, 1), date(2027, 2, 28)]
+    from bot.workbook import PartnerTab
+    assert new_day_rows(PartnerTab(name="Пусто", plan_col=26), date(2027, 1, 1)) == []
+
+
+def test_day_rows_requests_and_values():
+    from bot.setup_sheet import day_rows_requests, day_rows_values
+    tab = _tab_with_days(date(2026, 12, 31), 103, client_end=134)
+    rows = [(104, date(2027, 1, 1)), (105, date(2027, 1, 2))]
+    blk = lambda c, b=104: {"sheetId": 5, "startRowIndex": 4, "endRowIndex": b,
+                            "startColumnIndex": c, "endColumnIndex": c + 1}
+    sheet = {"properties": {"sheetId": 5, "gridProperties": {"rowCount": 104}}, "protectedRanges": [
+        {"protectedRangeId": 1, "description": "bot:факт-формулы", "range": blk(31)},   # блок часов: дотянуть
+        {"protectedRangeId": 2, "description": "bot:заголовки", "range": blk(26)},      # колонка дат: дотянуть
+        {"protectedRangeId": 3, "description": "bot:заголовки", "range": blk(0)},       # «№»: это клиенты, не трогать
+        {"protectedRangeId": 4, "description": "bot:заголовки", "range": blk(38, 300)}]}  # уже дальше
+    reqs = day_rows_requests(tab, 5, rows, sheet)
+    assert reqs[0] == {"appendDimension": {"sheetId": 5, "dimension": "ROWS", "length": 1}}
+    cp = reqs[1]["copyPaste"]
+    assert (cp["source"]["startRowIndex"], cp["source"]["endRowIndex"]) == (102, 103)      # образец: последний день
+    assert (cp["source"]["startColumnIndex"], cp["source"]["endColumnIndex"]) == (26, 39)  # только блок часов
+    assert (cp["destination"]["startRowIndex"], cp["destination"]["endRowIndex"]) == (103, 105)
+    assert reqs[2]["copyPaste"]["pasteType"] == "PASTE_DATA_VALIDATION"
+    prot = [r["updateProtectedRange"]["protectedRange"] for r in reqs[3:]]
+    assert [(p["protectedRangeId"], p["range"]["endRowIndex"]) for p in prot] == [(1, 105), (2, 105)]
+
+    data = day_rows_values(tab, rows, ";")
+    assert data[0] == {"range": "'X'!AA104", "values": [["2027-01-01"]]}
+    assert data[1]["range"] == "'X'!AF104:AK104" and len(data[1]["values"][0]) == 6
+    assert "$AA104" in data[1]["values"][0][0] and data[1]["values"][0][0].count("$134") == 3   # до последнего клиента
+    assert data[2] == {"range": "'X'!AM104", "values": [['=IF(OR(SUM(AB104:AD104)=0;COUNT(AF104:AH104)=0);"";SUM(AF104:AH104)/SUM(AB104:AD104))']]}
+    assert len(data) == 6 and not any(r["range"].split("!")[1].startswith(("AB", "AE", "AL")) for r in data)

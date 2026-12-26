@@ -412,6 +412,19 @@ def plan_dates(start: date, end: date) -> list[date]:
     return [start + timedelta(days=i) for i in range((end - start).days + 1)]
 
 
+def days_horizon(today: date) -> date:
+    """До какого дня в блоке часов должны быть строки: до конца следующего месяца."""
+    y, m = (today.year, today.month + 2) if today.month <= 10 else (today.year + 1, today.month - 10)
+    return date(y, m, 1) - timedelta(days=1)
+
+
+def pct_formula(r: int, plan_col: int, sep: str = ";") -> str:
+    """«% плана» в строке дня: факт в часах к плану в часах."""
+    pl = f"{col_letter(plan_col + P_PLAN)}{r}:{col_letter(plan_col + P_PLAN + 2)}{r}"
+    fa = f"{col_letter(plan_col + P_FACT)}{r}:{col_letter(plan_col + P_FACT + 2)}{r}"
+    return fx(f'=IF(OR(SUM({pl})=0,COUNT({fa})=0),"",SUM({fa})/SUM({pl}))', sep)
+
+
 def sep_for_locale(locale: str) -> str:
     """Разделитель аргументов формул: «;» там, где десятичная запятая (ru_RU и др.)."""
     return "," if (locale or "").split("_")[0] in {"en", "ja", "ko", "zh", "he", "th"} else ";"
@@ -593,9 +606,7 @@ def partner_tab_values(name: str, start: date, end: date, clients: list[dict] | 
         row = grid[FIRST_ROW - 1 + k]
         row[PLAN_COL0] = d.isoformat()
         r = FIRST_ROW + k
-        pl = f"{col_letter(PLAN_COL0 + P_PLAN)}{r}:{col_letter(PLAN_COL0 + P_PLAN + 2)}{r}"
-        fa = f"{col_letter(PLAN_COL0 + P_FACT)}{r}:{col_letter(PLAN_COL0 + P_FACT + 2)}{r}"
-        row[PLAN_COL0 + P_PCT] = fx(f'=IF(OR(SUM({pl})=0,COUNT({fa})=0),"",SUM({fa})/SUM({pl}))', sep)
+        row[PLAN_COL0 + P_PCT] = pct_formula(r, PLAN_COL0, sep)
         formulas = fact_formulas(r, PLAN_COL0, HIST_COL0, sep)
         for i in range(6):
             row[PLAN_COL0 + P_FACT + i] = formulas[i]

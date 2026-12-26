@@ -12,13 +12,14 @@ import logging
 import re
 import time as _time
 from datetime import date
+from datetime import timedelta as _timedelta
 from urllib.parse import quote
 
 from .guide import (BOT_GUIDE, BOT_GUIDE_TAB, GUIDE, GUIDE_TAB, bot_guide_requests,
                     bot_guide_values, guide_requests, guide_values)
 from .modes import ARCHIVE_PREFIX
 from .partners import Directory
-from .workbook import (MONTH_COL, PLAN_COL0, PLAN_HEADERS, STATUSES, col_letter, link_cell,
+from .workbook import (days_horizon, MONTH_COL, PLAN_COL0, PLAN_HEADERS, STATUSES, col_letter, link_cell,
                        month_block_requests, month_block_values, partner_links,
                        partner_tab_format_requests, partner_tab_values, sep_for_locale)
 
@@ -116,7 +117,8 @@ def create_partner_tab(sh: Sheet, name: str, start: date, clients: list[dict] | 
     tabs = sh.tabs()
     nav = {"toc": tabs.get(TOC), "guide": tabs.get(GUIDE_TAB)}
     sid = sh.add_tab(title, cols=PLAN_COL0 + len(PLAN_HEADERS) + 1)
-    sh.put(f"'{title}'!A1", partner_tab_values(name, start, SPRINT_END, clients, sh.sep(), sid, days))
+    end = max(SPRINT_END, days_horizon(start))      # дни блока часов: до конца следующего месяца
+    sh.put(f"'{title}'!A1", partner_tab_values(name, start, end, clients, sh.sep(), sid, days))
     sh.batch(partner_tab_format_requests(sid, sh.sep(), service_email())
              + month_block_requests(sid) + partner_links(sid, PLAN_COL0, nav["toc"], nav["guide"]))
     log.info("Создана вкладка партнёра «%s» (%d клиентов)", name, len(clients or []))
@@ -435,6 +437,76 @@ def expand_history(sh: Sheet, tab, gid: int, add: int = HISTORY_ADD) -> None:
                               size=12, bold=True))
     sh.batch(reqs)
     log.info("Вкладка «%s»: добавлено %d касаний", tab.name, add)
+
+
+def new_day_rows(tab, today: date) -> list[tuple[int, date]]:
+    """Каких дней не хватает в блоке часов: [(строка, дата)] от дня после последнего до конца следующего месяца."""
+    if tab.plan_col is None or not tab.touch_cols or not tab.days:
+        return []
+    last = max(tab.days)
+    row = max(d.row for d in tab.days.values())
+    if not row:
+        return []
+    n = (days_horizon(today) - last).days
+    return [(row + k, last + _timedelta(days=k)) for k in range(1, n + 1)]
+
+
+def day_rows_requests(tab, gid: int, rows: list[tuple[int, date]], sheet: dict) -> list[dict]:
+    """Оформление новых строк дней по образцу последней: формат, подсветка «сегодня/завтра», проверки;
+    защита бота в блоке часов дотягивается до последнего дня. sheet: элемент sheets из ответа API."""
+    from .workbook import FIRST_ROW
+    first, end = rows[0][0], rows[-1][0]
+    width = len(PLAN_HEADERS)
+    reqs = []
+    have = sheet.get("properties", {}).get("gridProperties", {}).get("rowCount")
+    if have and end > have:
+        reqs.append({"appendDimension": {"sheetId": gid, "dimension": "ROWS", "length": end - have}})
+    src = {"sheetId": gid, "startRowIndex": first - 2, "endRowIndex": first - 1,
+           "startColumnIndex": tab.plan_col, "endColumnIndex": tab.plan_col + width}
+    dst = {**src, "startRowIndex": first - 1, "endRowIndex": end}
+    reqs += [{"copyPaste": {"source": src, "destination": dst, "pasteType": "PASTE_FORMAT"}},
+             {"copyPaste": {"source": src, "destination": dst, "pasteType": "PASTE_DATA_VALIDATION"}}]
+    for pr in sheet.get("protectedRanges", []):
+        rg = pr.get("range", {})
+        if (pr.get("description") or "").startswith("bot:") and rg.get("startRowIndex") == FIRST_ROW - 1 \
+                and rg.get("endRowIndex", end) < end and rg.get("startColumnIndex", 0) >= tab.plan_col:
+            reqs.append({"updateProtectedRange": {"protectedRange": {
+                "protectedRangeId": pr["protectedRangeId"], "range": {**rg, "endRowIndex": end}},
+                "fields": "range"}})
+    return reqs
+
+
+def day_rows_values(tab, rows: list[tuple[int, date]], sep: str) -> list[dict]:
+    """Значения новых строк дней: дата, формулы факта и «% плана». План и заметки не трогаем."""
+    from .workbook import P_FACT, P_PCT, fact_formulas, pct_formula
+    hist0 = min(t[1] for t in tab.touch_cols)
+    cell = lambda off, r: f"'{tab.name}'!{col_letter(tab.plan_col + off)}{r}"
+    data = []
+    for r, d in rows:
+        data += [{"range": cell(0, r), "values": [[d.isoformat()]]},
+                 {"range": f"{cell(P_FACT, r)}:{col_letter(tab.plan_col + P_FACT + 5)}{r}",
+                  "values": [fact_formulas(r, tab.plan_col, hist0, sep, tab.client_end)]},
+                 {"range": cell(P_PCT, r), "values": [[pct_formula(r, tab.plan_col, sep)]]}]
+    return data
+
+
+def extend_days(sh: Sheet, tab, gid: int, today: date) -> int:
+    """В блоке часов всегда есть строки дней до конца следующего месяца. Возвращает число добавленных дней."""
+    rows = new_day_rows(tab, today)
+    if not rows:
+        return 0
+    r = sh.s.get(f"{API}/{sh.id}", params={
+        "fields": "sheets(properties(sheetId,gridProperties.rowCount),"
+                  "protectedRanges(protectedRangeId,description,range))"}, timeout=30)
+    r.raise_for_status()
+    sheet = next((x for x in r.json().get("sheets", []) if x["properties"]["sheetId"] == gid), {})
+    sh.batch(day_rows_requests(tab, gid, rows, sheet))
+    r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate",
+                  json={"valueInputOption": "USER_ENTERED", "data": day_rows_values(tab, rows, sh.sep())}, timeout=60)
+    r.raise_for_status()
+    log.info("Вкладка «%s»: добавлены дни %s по %s (строки %d-%d)", tab.name,
+             rows[0][1].isoformat(), rows[-1][1].isoformat(), rows[0][0], rows[-1][0])
+    return len(rows)
 
 
 def client_rows_requests(tab, gid: int, add: int) -> list[dict]:
