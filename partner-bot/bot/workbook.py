@@ -26,7 +26,9 @@ from .sheets import Lead, Touch, _clean, _norm, to_date
 
 HEADER_ROW = 4                 # строка заголовков (1-based)
 FIRST_ROW = HEADER_ROW + 1
-CLIENT_ROWS = 100              # сколько строк под клиентов
+CLIENT_ROWS = 100              # сколько строк под клиентов на новой вкладке
+CLIENT_ROWS_ADD = 30           # сколько строк бот добавляет, когда место заканчивается
+CLIENT_ROWS_RESERVE = 5        # добавляем, когда свободных строк в конце осталось меньше
 TIME_HEADER, STAGE_HEADER = "Время, мин", "Этап"
 CONTACT_HEADER = "Контакт (по желанию)"
 CONTACT_NOTE = ("Не обязательно. @ник в Telegram, телефон или почта — пригодится, "
@@ -190,6 +192,11 @@ class PartnerTab:
     product_col: int | None = None                   # «Продукт» (нет — колонок покупок ещё нет)
     purchases_col: int | None = None                 # «Покупки (пишет бот)»
     source_col: int | None = None                    # «Откуда пришёл»
+    client_end: int = HEADER_ROW + CLIENT_ROWS       # последняя строка под клиентов (по нумерации в «№»)
+
+    def clients_full_soon(self) -> bool:
+        """Последний клиент стоит в пяти строках от конца места под клиентов."""
+        return max((c.row for c in self.clients), default=0) > self.client_end - CLIENT_ROWS_RESERVE
 
     def history_full_soon(self) -> bool:
         """У кого-то из клиентов осталось меньше двух свободных пар касаний."""
@@ -324,8 +331,11 @@ def _parse_rows(title: str, rows: list[tuple], sandbox: bool) -> PartnerTab:
                      time_col=find("время"), next_what_col=c_next_what, contact_col=c_contact,
                      desc_col=c_desc, event_col=c_event, status_col=c_status, next_date_col=c_next_date,
                      product_col=c_product, purchases_col=c_purch, source_col=c_src)
+    c_num = idx.get("№")
     for offset, row in enumerate(rows[1:], 1):
         r_num = HEADER_ROW + offset
+        if isinstance(cell(row, c_num), (int, float)) and not isinstance(cell(row, c_num), bool):
+            tab.client_end = max(tab.client_end, r_num)     # строки добавлены: место под клиентов длиннее
         name = _clean(cell(row, c_name))
         if name:
             touches = []
@@ -535,7 +545,8 @@ def month_block_requests(sheet_id: int, big: bool = False) -> list[dict]:
     ]
 
 
-def fact_formulas(r: int, plan_col: int, hist0: int = HIST_COL0, sep: str = ";") -> list[str]:
+def fact_formulas(r: int, plan_col: int, hist0: int = HIST_COL0, sep: str = ";",
+                  last: int = HEADER_ROW + CLIENT_ROWS) -> list[str]:
     """Формулы строки дня r (1-based): часы по трём процессам из минут у клиентов, потом людей.
 
     История — тройки «дата / формат (этап) / мин». Берём три одинаковых диапазона, сдвинутых
@@ -544,7 +555,7 @@ def fact_formulas(r: int, plan_col: int, hist0: int = HIST_COL0, sep: str = ";")
     вставленные перед разделителем, сами попадали в формулы.
     """
     sep_col = plan_col - 1
-    a, b = FIRST_ROW, HEADER_ROW + CLIENT_ROWS
+    a, b = FIRST_ROW, last
 
     def rng(c0, c1):
         return f"${col_letter(c0)}${a}:${col_letter(c1)}${b}"

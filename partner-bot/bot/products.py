@@ -80,7 +80,7 @@ def product_cols_upgrade_requests(tab, gid: int, today: date, sep: str, protecte
     """Одним batchUpdate: «Продукт» и «Покупки» сразу после «Текущего статуса»; «Мой месяц»
     собирается заново (вставка проходит через его строки 1–3); «Откуда пришёл» получает список."""
     at = tab.status_col + 1
-    rows = (FIRST_ROW - 1, HEADER_ROW + CLIENT_ROWS)
+    rows = (FIRST_ROW - 1, tab.client_end)
     st, pr = col_letter(tab.status_col), col_letter(at)
     reqs = [{"insertDimension": {"range": {"sheetId": gid, "dimension": "COLUMNS",
                                            "startIndex": at, "endIndex": at + 2}, "inheritFromBefore": True}},

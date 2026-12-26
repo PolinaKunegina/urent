@@ -600,3 +600,84 @@ def test_group_reminder_links():
     assert '<a href="https://docs.google.com/spreadsheets/d/abc/edit">Воронка партнёров</a>' in text
     assert '<a href="https://t.me/demo_helper_bot">Бот-помощник</a>' in text
     assert _chat_links(SimpleNamespace(bot=SimpleNamespace(username="")), SimpleNamespace(main_url=lambda: "")) == ""
+
+
+def test_client_end_follows_numbering():
+    """Место под клиентов кончается там, где кончается нумерация в «№», а не на сотой строке."""
+    from bot.workbook import CLIENT_ROWS, HEADER_ROW, _parse_rows
+    head = ("№", "Имя клиента", "Текущий статус")
+    rows = [head] + [(k, f"Клиент {k}" if k in (1, 128) else None, None) for k in range(1, 131)]
+    rows += [(None, None, "приписка под таблицей")]
+    tab = _parse_rows("X", rows, False)
+    assert tab.client_end == HEADER_ROW + 130
+    assert tab.clients[-1].row == HEADER_ROW + 128 and tab.clients_full_soon()
+    short = _parse_rows("X", [head] + [(k, "Клиент" if k == 1 else None, None) for k in range(1, 101)], False)
+    assert short.client_end == HEADER_ROW + CLIENT_ROWS and not short.clients_full_soon()
+
+
+def test_client_rows_requests():
+    from bot.setup_sheet import client_rows_requests
+    from bot.workbook import PartnerTab, TOUCH_COLS
+    tab = PartnerTab(name="X", touch_cols=list(TOUCH_COLS), plan_col=26, client_end=104)
+    ins, fmt, val, nums = client_rows_requests(tab, 5, add=3)
+    rng = ins["insertDimension"]["range"]
+    assert (rng["dimension"], rng["startIndex"], rng["endIndex"]) == ("ROWS", 104, 107)
+    for cp, kind in ((fmt, "PASTE_FORMAT"), (val, "PASTE_DATA_VALIDATION")):
+        src, dst = cp["copyPaste"]["source"], cp["copyPaste"]["destination"]
+        assert cp["copyPaste"]["pasteType"] == kind
+        assert (src["startRowIndex"], src["endRowIndex"], src["endColumnIndex"]) == (103, 104, 25)   # без блока часов
+        assert (dst["startRowIndex"], dst["endRowIndex"], dst["endColumnIndex"]) == (104, 107, 25)
+    assert [r["values"][0]["userEnteredValue"]["numberValue"] for r in nums["updateCells"]["rows"]] == [101, 102, 103]
+    assert nums["updateCells"]["start"] == {"sheetId": 5, "rowIndex": 104, "columnIndex": 0}
+
+
+def test_client_rows_keep_clients_written_below():
+    """Клиенты вписаны ниже оформленных строк: их не сдвигаем, оформляем и нумеруем, новые строки после них."""
+    from bot.setup_sheet import client_rows_requests
+    from bot.sheets import Lead
+    from bot.workbook import PartnerTab, TOUCH_COLS
+    tab = PartnerTab(name="X", touch_cols=list(TOUCH_COLS), plan_col=26, client_end=104,
+                     clients=[Lead(row=112, number="", name="Ниже таблицы", source="", status="", description="")])
+    assert tab.clients_full_soon()
+    ins, fmt, _, nums = client_rows_requests(tab, 5, add=3)
+    rng = ins["insertDimension"]["range"]
+    assert (rng["startIndex"], rng["endIndex"]) == (112, 115)
+    dst = fmt["copyPaste"]["destination"]
+    assert (dst["startRowIndex"], dst["endRowIndex"]) == (104, 115)
+    got = [r["values"][0]["userEnteredValue"]["numberValue"] for r in nums["updateCells"]["rows"]]
+    assert got == list(range(101, 112))
+
+
+def test_client_area_requests_and_fact_ranges():
+    from bot.setup_sheet import client_area_requests, fact_range_updates
+    from bot.workbook import PartnerTab, TOUCH_COLS
+    tab = PartnerTab(name="X", touch_cols=list(TOUCH_COLS), plan_col=26, client_end=134)
+    col = lambda c, a=4, b=104: {"sheetId": 5, "startRowIndex": a, "endRowIndex": b,
+                                 "startColumnIndex": c, "endColumnIndex": c + 1}
+    sheet = {"protectedRanges": [
+        {"protectedRangeId": 1, "description": "bot:заголовки", "range": col(0)},       # «№»: дотянуть
+        {"protectedRangeId": 2, "description": "bot:покупки", "range": col(10)},        # дотянуть
+        {"protectedRangeId": 3, "description": "bot:факт-формулы", "range": col(31)},   # блок часов: не трогать
+        {"protectedRangeId": 4, "description": "bot:заголовки", "range": col(0, 0, 4)},  # шапка: не трогать
+        {"protectedRangeId": 5, "description": "своя защита", "range": col(3)},          # не бота: не трогать
+        {"protectedRangeId": 6, "description": "bot:заголовки", "range": col(1, 4, 134)}],  # уже до конца
+        "filterViews": [{"filterViewId": 7, "range": {"sheetId": 5, "startRowIndex": 3, "endRowIndex": 104,
+                                                      "startColumnIndex": 0, "endColumnIndex": 12}}]}
+    reqs = client_area_requests(tab, sheet, 134)
+    assert [r["updateProtectedRange"]["protectedRange"]["protectedRangeId"] for r in reqs[:2]] == [1, 2]
+    assert all(r["updateProtectedRange"]["protectedRange"]["range"]["endRowIndex"] == 134 for r in reqs[:2])
+    assert reqs[2]["updateFilterView"]["filter"] == {"filterViewId": 7, "range": {
+        "sheetId": 5, "startRowIndex": 3, "endRowIndex": 134, "startColumnIndex": 0, "endColumnIndex": 12}}
+    assert len(reqs) == 3 and client_area_requests(tab, sheet, 104) == []
+
+    old = '=IFERROR(1/(1/ROUND(SUMIFS($M$5:$AA$104;$K$5:$Y$104;$Z5;$L$5:$Z$104;"*привлеч*")/60;2));"")'
+    new = '=IFERROR(1/(1/ROUND(SUMIFS($M$5:$AA$134;$K$5:$Y$134;$Z5;$L$5:$Z$134;"*привлеч*")/60;2));"")'
+    data = fact_range_updates(tab, [[old, "", 1.5], [new]], 134)
+    assert data == [{"range": "'X'!AF5", "values": [[new]]}]          # вторая строка уже до конца: без правки
+    assert fact_range_updates(tab, [[new]], 104) == []                 # назад диапазон не сужается
+
+
+def test_fact_formulas_reach_last_client_row():
+    from bot.workbook import fact_formulas
+    assert "$104" in fact_formulas(5, 26)[0] and "$134" not in fact_formulas(5, 26)[0]
+    assert fact_formulas(5, 26, last=134)[0].count("$134") == 3

@@ -15,7 +15,7 @@ from .config import Config, load_config
 from .network import (PartnerStats, compute_network, render_morning, render_weekly,
                       summary_rows)
 from .partners import Directory
-from .setup_sheet import (Sheet, backfill_history, bot_guide_is_current, ensure_event_status,
+from .setup_sheet import (Sheet, align_client_area, backfill_history, expand_clients, bot_guide_is_current, ensure_event_status,
                           ensure_far_step_color, ensure_filter_views, ensure_pause_status,
                           refresh_status_lists, migrate_statuses, header_note_requests,
                           ensure_structure, expand_history, fix_touch_columns, guide_is_current,
@@ -23,7 +23,7 @@ from .setup_sheet import (Sheet, backfill_history, bot_guide_is_current, ensure_
                           rewrite_guide, sync_modes, upgrade_contact, write_summary, write_week_sheet)
 from .setup_sheet import SUMMARY as SUMMARY_TAB
 from .sheets import fetch_xlsx, google_session, parse_partners
-from .workbook import parse_partner_tabs
+from .workbook import CLIENT_ROWS, HEADER_ROW, parse_partner_tabs
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ def load_network(cfg: Config, today: date, session=None, local_xlsx: bytes | Non
     return net
 
 
+_CLIENT_AREA: dict[tuple[str, str], int] = {}  # (таблица, вкладка) → до какой строки клиентов всё дотянуто
 _CRITERIA_DONE: set[tuple[str, str]] = set()   # (таблица, вкладка) — формулы факта уже обновлены
 _GUIDE_CHECKED: set[str] = set()                # таблицы, где «Инструкцию» уже сверили с кодом
 
@@ -169,6 +170,16 @@ def sync(cfg: Config, net: Network, session=None, plan_id: str | None = None) ->
                         log.exception("Не удалось обновить формулы факта на вкладке %s", t.name)
                 if t.history_full_soon():      # колонки касаний заканчиваются — добавляем новые
                     expand_history(sh, t, b.gids[t.name])
+                    continue                   # колонки сдвинулись: строки проверим в следующий прогон
+                try:                           # строки под клиентов: добавить новые, дотянуть формулы факта
+                    if t.clients_full_soon():
+                        expand_clients(sh, t, b.gids[t.name])
+                    elif t.client_end > _CLIENT_AREA.get((b.sheet_id, t.name), HEADER_ROW + CLIENT_ROWS):
+                        align_client_area(sh, t, b.gids[t.name])
+                    _CLIENT_AREA[(b.sheet_id, t.name)] = t.client_end
+                except Exception as exc:
+                    log.exception("Не удалось добавить строки клиентов на вкладке %s", t.name)
+                    warnings.append(f"Вкладка {t.name}: не добавились строки под клиентов ({exc.__class__.__name__})")
             try:                                    # страховка к скрипту: шаги, не попавшие в историю
                 backfill_history(sh, [t for t in b.tabs if t.time_col is not None and t.name not in moved],
                                  net.today)

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time as _time
 from datetime import date
 from urllib.parse import quote
@@ -426,7 +427,7 @@ def expand_history(sh: Sheet, tab, gid: int, add: int = HISTORY_ADD) -> None:
     # новые колонки наследуют проверку соседней «Мин» — каждой колонке ставим свою заново
     new_touch = [(last[0] + k + 1, ins + step * k, ins + step * k + 1, ins + step * k + 2 if triple else None)
                  for k in range(add)]
-    reqs += touch_column_requests(gid, new_touch)
+    reqs += touch_column_requests(gid, new_touch, tab.client_end)
     if tab.plan_col is not None:   # ссылка «→ к моим часам» должна вести на новый адрес
         new_plan = tab.plan_col + step * add
         reqs.append(link_cell(gid, 0, COL_NEXT_DATE,
@@ -436,13 +437,123 @@ def expand_history(sh: Sheet, tab, gid: int, add: int = HISTORY_ADD) -> None:
     log.info("Вкладка «%s»: добавлено %d касаний", tab.name, add)
 
 
-def touch_column_requests(gid: int, touch_cols: list) -> list[dict]:
+def client_rows_requests(tab, gid: int, add: int) -> list[dict]:
+    """Новые строки под клиентов сразу за последней: формат, подсветка и списки, как у неё, плюс номера.
+    Копируем только блок клиентов (до разделителя перед часами): формулы факта остаются в своих строках.
+    Клиенты, вписанные ниже оформленных строк, остаются на месте: их строки оформляются, новые встают после них."""
+    from .workbook import HEADER_ROW
+    end = tab.client_end                      # последняя оформленная строка (с 1) = индекс первой следующей (с 0)
+    over = clients_below_area(tab)
+    width = (tab.plan_col - 1) if tab.plan_col is not None else len(tab.touch_cols) * 3 + 16
+    src = {"sheetId": gid, "startRowIndex": end - 1, "endRowIndex": end,
+           "startColumnIndex": 0, "endColumnIndex": width}
+    dst = {**src, "startRowIndex": end, "endRowIndex": end + over + add}
+    return [{"insertDimension": {"range": {"sheetId": gid, "dimension": "ROWS",
+                                           "startIndex": end + over, "endIndex": end + over + add},
+                                 "inheritFromBefore": True}},
+            {"copyPaste": {"source": src, "destination": dst, "pasteType": "PASTE_FORMAT"}},
+            {"copyPaste": {"source": src, "destination": dst, "pasteType": "PASTE_DATA_VALIDATION"}},
+            {"updateCells": {"start": {"sheetId": gid, "rowIndex": end, "columnIndex": 0},
+                             "fields": "userEnteredValue",
+                             "rows": [{"values": [{"userEnteredValue": {"numberValue": end + k + 1 - HEADER_ROW}}]}
+                                      for k in range(over + add)]}}]
+
+
+def clients_below_area(tab) -> int:
+    """На сколько строк клиенты вышли за оформленное место (вписаны ниже последней строки с номером)."""
+    return max(0, max((c.row for c in tab.clients), default=0) - tab.client_end)
+
+
+def client_area_requests(tab, sheet: dict, end: int) -> list[dict]:
+    """Защита бота и режимы фильтрации, которые кончаются раньше последней строки клиентов, до неё дотягиваются.
+    sheet: элемент sheets из ответа API с protectedRanges и filterViews. Блок часов справа не трогаем."""
+    from .workbook import FIRST_ROW, HEADER_ROW
+    reqs = []
+    for pr in sheet.get("protectedRanges", []):
+        rg = pr.get("range", {})
+        if (pr.get("description") or "").startswith("bot:") and rg.get("startRowIndex") == FIRST_ROW - 1 \
+                and rg.get("endRowIndex", end) < end \
+                and (tab.plan_col is None or rg.get("startColumnIndex", 0) < tab.plan_col - 1):
+            reqs.append({"updateProtectedRange": {"protectedRange": {
+                "protectedRangeId": pr["protectedRangeId"], "range": {**rg, "endRowIndex": end}},
+                "fields": "range"}})
+    for v in sheet.get("filterViews", []):
+        rg = v.get("range", {})
+        if rg.get("startRowIndex") == HEADER_ROW - 1 and rg.get("endRowIndex", end) < end:
+            reqs.append({"updateFilterView": {"filter": {
+                "filterViewId": v["filterViewId"], "range": {**rg, "endRowIndex": end}}, "fields": "range"}})
+    return reqs
+
+
+_RANGE_END = re.compile(r"(:\$[A-Z]+\$)(\d+)")
+
+
+def fact_range_updates(tab, formulas: list[list], end: int) -> list[dict]:
+    """Формулы факта, которые смотрят на клиентов не до последней строки: конец диапазонов меняется на неё.
+    formulas: блок факта (6 колонок) с FORMULA-рендером, с FIRST_ROW."""
+    from .workbook import FIRST_ROW, P_FACT
+    out = []
+    for i, row in enumerate(formulas):
+        for j, v in enumerate(row):
+            if not (isinstance(v, str) and v.startswith("=")):
+                continue
+            new = _RANGE_END.sub(lambda m: m.group(1) + (str(end) if int(m.group(2)) < end else m.group(2)), v)
+            if new != v:
+                out.append({"range": f"'{tab.name}'!{col_letter(tab.plan_col + P_FACT + j)}{FIRST_ROW + i}",
+                            "values": [[new]]})
+    return out
+
+
+def align_client_area(sh: Sheet, tab, gid: int, end: int | None = None) -> int:
+    """Всё, что завязано на число строк клиентов, приводится к их настоящему концу: формулы факта,
+    защита, режимы фильтрации. Нужно после добавления строк, ботом или руками. Возвращает число правок."""
+    from .workbook import FIRST_ROW, P_FACT
+    end = end or tab.client_end
+    r = sh.s.get(f"{API}/{sh.id}", params={
+        "fields": "sheets(properties.sheetId,protectedRanges(protectedRangeId,description,range),"
+                  "filterViews(filterViewId,range))"}, timeout=30)
+    r.raise_for_status()
+    sheet = next((x for x in r.json().get("sheets", []) if x["properties"]["sheetId"] == gid), {})
+    reqs = client_area_requests(tab, sheet, end)
+    sh.batch(reqs)
+    data = []
+    if tab.plan_col is not None:
+        c0, c1 = col_letter(tab.plan_col + P_FACT), col_letter(tab.plan_col + P_FACT + 5)
+        rng = f"'{tab.name}'!{c0}{FIRST_ROW}:{c1}"
+        r = sh.s.get(f"{API}/{sh.id}/values/{quote(rng)}", params={"valueRenderOption": "FORMULA"}, timeout=30)
+        r.raise_for_status()
+        data = fact_range_updates(tab, r.json().get("values", []), end)
+        if data:
+            r = sh.s.post(f"{API}/{sh.id}/values:batchUpdate",
+                          json={"valueInputOption": "USER_ENTERED", "data": data}, timeout=60)
+            r.raise_for_status()
+    if reqs or data:
+        log.info("Вкладка «%s»: место под клиентов до строки %d (защита и фильтры: %d, формулы факта: %d)",
+                 tab.name, end, len(reqs), len(data))
+    return len(reqs) + len(data)
+
+
+def expand_clients(sh: Sheet, tab, gid: int, add: int | None = None) -> int:
+    """Строки под клиентов заканчиваются: добавляет новые в конец и дотягивает до них формулы и защиту.
+    Возвращает новую последнюю строку клиентов."""
+    from .workbook import CLIENT_ROWS_ADD
+    add = add or CLIENT_ROWS_ADD
+    sh.batch(client_rows_requests(tab, gid, add))
+    end = tab.client_end + clients_below_area(tab) + add
+    log.info("Вкладка «%s»: добавлено %d строк под клиентов, теперь до строки %d", tab.name, add, end)
+    align_client_area(sh, tab, gid, end)
+    tab.client_end = end
+    return end
+
+
+def touch_column_requests(gid: int, touch_cols: list, last: int | None = None) -> list[dict]:
     """Колонки истории: дата — календарь, «Формат (этап)» — свободный текст без проверки,
     «Мин» — число. Так текст «вебинар, прогрев» никогда не упрётся в проверку «только число»."""
     from .workbook import CLIENT_ROWS, FIRST_ROW, HEADER_ROW
+    last = last or HEADER_ROW + CLIENT_ROWS
 
     def rng(c):
-        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": last,
                 "startColumnIndex": c, "endColumnIndex": c + 1}
 
     def width(c, px):
@@ -484,7 +595,7 @@ def event_status_requests(tab, gid: int, sep: str) -> list[dict]:
     st = col_letter(tab.status_col)
 
     def rng(c):
-        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": tab.client_end,
                 "startColumnIndex": c, "endColumnIndex": c + 1}
     return [
         {"setDataValidation": {"range": rng(tab.status_col), "rule": {
@@ -508,7 +619,7 @@ def pause_status_requests(tab, gid: int, sep: str) -> list[dict]:
     st, nd = col_letter(tab.status_col), col_letter(tab.next_date_col)
 
     def rng(c):
-        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": tab.client_end,
                 "startColumnIndex": c, "endColumnIndex": c + 1}
     return [
         {"setDataValidation": {"range": rng(tab.status_col), "rule": {
@@ -595,7 +706,7 @@ def refresh_status_lists(sh: Sheet, tabs: list, gids: dict) -> int:
         if gid is None or t.status_col is None:
             continue
         reqs.append({"setDataValidation": {"range": {
-            "sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+            "sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": t.client_end,
             "startColumnIndex": t.status_col, "endColumnIndex": t.status_col + 1}, "rule": {
             "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": x} for x in STATUSES]},
             "showCustomUi": True, "strict": False}}})
@@ -612,7 +723,7 @@ def far_step_color_requests(tab, gid: int, existing_rules: list[dict], sep: str)
     nd, st = col_letter(tab.next_date_col), col_letter(tab.status_col)
 
     def rng(c):
-        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+        return {"sheetId": gid, "startRowIndex": FIRST_ROW - 1, "endRowIndex": tab.client_end,
                 "startColumnIndex": c, "endColumnIndex": c + 1}
 
     ranges = [rng(COL_NAME), rng(tab.next_date_col)]
@@ -737,7 +848,7 @@ def filter_view_request(tab, gid: int, title: str = FILTER_VIEW, sep: str = ",")
         last = max(last, first)
     return {"addFilterView": {"filter": {
         "title": title,
-        "range": {"sheetId": gid, "startRowIndex": HEADER_ROW - 1, "endRowIndex": HEADER_ROW + CLIENT_ROWS,
+        "range": {"sheetId": gid, "startRowIndex": HEADER_ROW - 1, "endRowIndex": tab.client_end,
                   "startColumnIndex": 0, "endColumnIndex": last + 1},
         "filterSpecs": specs}}}
 
@@ -823,7 +934,7 @@ def backfill_history(sh: Sheet, tabs: list, today: date) -> int:
 def fix_touch_columns(sh: Sheet, tab, gid: int) -> None:
     """Один раз на вкладку: проверки и формат колонок истории расставляются заново."""
     if tab.touch_cols:
-        sh.batch(touch_column_requests(gid, tab.touch_cols))
+        sh.batch(touch_column_requests(gid, tab.touch_cols, tab.client_end))
 
 
 def _text_row(gid: int, row: int, col: int, texts: list) -> dict:

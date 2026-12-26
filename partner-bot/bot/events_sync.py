@@ -218,7 +218,7 @@ def guest_requests(guests: list[list], tabs_by_name: dict, gids: dict) -> tuple[
             marks.append((i, f"✓ уже есть у {who}"))
             continue
         used = taken.setdefault(who, {c.row for c in tab.clients})
-        row_n = next((r for r in range(HEADER_ROW + 1, HEADER_ROW + 101) if r not in used), None)
+        row_n = next((r for r in range(HEADER_ROW + 1, tab.client_end + 1) if r not in used), None)
         if row_n is None:
             marks.append((i, "⚠ у партнёра закончились строки"))
             continue
